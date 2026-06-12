@@ -49,6 +49,9 @@ public actor LibraryStore: ModelActor {
         guard !sanitized.isEmpty, sanitized != ".", sanitized != ".." else {
             throw LibraryError.invalidName(requested)
         }
+        guard (sanitized as NSString).pathExtension.lowercased() != SketchbookPackage.fileExtension else {
+            throw LibraryError.invalidName(requested)
+        }
         return sanitized
     }
 
