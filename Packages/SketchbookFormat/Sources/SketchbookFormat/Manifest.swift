@@ -25,14 +25,6 @@ public struct PaperSpec: Codable, Equatable, Sendable {
     public var size: PageSize
     public var orientation: PageOrientation
 
-    public init(template: PaperTemplate, customRef: String? = nil,
-                size: PageSize, orientation: PageOrientation) {
-        self.template = template
-        self.customRef = customRef
-        self.size = size
-        self.orientation = orientation
-    }
-
     /// Page size in points with orientation applied.
     public var renderSize: CGSize {
         let s = size.pointSize
@@ -52,7 +44,7 @@ public struct NotebookManifest: Codable, Equatable, Sendable {
         }
     }
 
-    public var formatVersion: Int
+    public let formatVersion: Int
     public var id: UUID
     public var title: String
     public var createdAt: Date
@@ -73,15 +65,55 @@ public struct NotebookManifest: Codable, Equatable, Sendable {
     }
 
     public func encoded() throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try encoder.encode(self)
+        try Self.makeEncoder().encode(self)
     }
 
     public static func decode(from data: Data) throws -> NotebookManifest {
+        try makeDecoder().decode(NotebookManifest.self, from: data)
+    }
+
+    // MARK: - Private codec factories
+
+    private static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom { date, enc in
+            var container = enc.singleValueContainer()
+            try container.encode(ManifestDates.string(from: date))
+        }
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return encoder
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(NotebookManifest.self, from: data)
+        decoder.dateDecodingStrategy = .custom { dec in
+            let container = try dec.singleValueContainer()
+            let string = try container.decode(String.self)
+            if let date = ManifestDates.date(from: string) { return date }
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: dec.codingPath,
+                debugDescription: "Invalid ISO8601 date: \(string)"
+            ))
+        }
+        return decoder
+    }
+}
+
+// MARK: - Date formatting helpers (Swift 6 concurrency-safe)
+
+private enum ManifestDates {
+    /// Encode a date as an ISO 8601 string with fractional seconds.
+    static func string(from date: Date) -> String {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f.string(from: date)
+    }
+
+    /// Decode an ISO 8601 string, accepting both fractional and non-fractional forms.
+    static func date(from string: String) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: string) { return date }
+        return ISO8601DateFormatter().date(from: string)
     }
 }
