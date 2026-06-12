@@ -100,7 +100,8 @@ extension LibraryStore {
                 do {
                     let m = try SketchbookPackage.open(at: child).manifest
                     modelContext.insert(NotebookRecord(
-                        id: m.id, title: m.title, folderPath: folderPath, tags: m.tags,
+                        id: m.id, title: m.title, folderPath: folderPath,
+                        tags: Self.normalizedTags(m.tags),
                         favorite: m.favorite, cover: m.cover, modifiedAt: m.modifiedAt,
                         lastOpenedAt: m.lastOpenedAt))
                 } catch {

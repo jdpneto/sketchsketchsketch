@@ -391,6 +391,32 @@ final class LibraryStoreTests: XCTestCase {
         let opened = try await store.openNotebook(id: nb.id)
         XCTAssertEqual(opened.manifest.id, nb.id)
     }
+
+    func testRecentsWithNonPositiveLimit() async throws {
+        let nb = try await store.createNotebook(titled: "N", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        try await store.markOpened(id: nb.id)
+        let zero = try await store.recents(limit: 0)
+        XCTAssertEqual(zero, [])
+        let negative = try await store.recents(limit: -1)
+        XCTAssertEqual(negative, [])
+    }
+
+    func testRebuildNormalizesManifestTags() async throws {
+        let nb = try await store.createNotebook(titled: "N", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        // Write messy tags straight into the manifest, bypassing setTags.
+        let pkgURL = root.appendingPathComponent("Library/\(nb.id.uuidString).sketchbook")
+        var pkg = try SketchbookPackage.open(at: pkgURL)
+        pkg.manifest.tags = [" exam", "exam", "", "lecture "]
+        try pkg.writeManifest(touch: false)
+
+        try await store.rebuildIndex()
+        let tagged = try await store.notebooks(tagged: "exam")
+        XCTAssertEqual(tagged.map(\.id), [nb.id])
+        let listed = try await store.notebooks(in: "")
+        XCTAssertEqual(listed.first?.tags, ["exam", "lecture"])
+    }
 }
 
 @MainActor

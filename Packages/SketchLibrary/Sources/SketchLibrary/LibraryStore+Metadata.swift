@@ -3,6 +3,16 @@ import SwiftData
 import SketchbookFormat
 
 extension LibraryStore {
+    // MARK: - Tag Normalization
+
+    /// Trims whitespace, drops empties, order-preserving dedupe. Shared by setTags and indexSubtree.
+    static func normalizedTags(_ tags: [String]) -> [String] {
+        let cleaned = tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var seen = Set<String>()
+        return cleaned.filter { seen.insert($0).inserted }
+    }
+
     // MARK: - Favorites
 
     public func setNotebookFavorite(id: UUID, _ favorite: Bool) throws {
@@ -43,10 +53,7 @@ extension LibraryStore {
     // MARK: - Tags (derived from notebooks; no separate tag store — spec §3)
 
     public func setTags(id: UUID, tags: [String]) throws {
-        let cleaned = tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        var seen = Set<String>()
-        let deduped = cleaned.filter { seen.insert($0).inserted }
+        let deduped = Self.normalizedTags(tags)
         let record = try notebookRecord(id: id)
         var pkg = try SketchbookPackage.open(at: packageURL(id: id, folderPath: record.folderPath))
         pkg.manifest.tags = deduped

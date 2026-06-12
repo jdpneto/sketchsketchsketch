@@ -22,6 +22,7 @@ extension LibraryStore {
     }
 
     public func recents(limit: Int) throws -> [NotebookInfo] {
+        guard limit > 0 else { return [] }
         var fd = FetchDescriptor<NotebookRecord>(
             predicate: #Predicate { $0.lastOpenedAt != nil },
             sortBy: [SortDescriptor(\NotebookRecord.lastOpenedAt, order: .reverse)])
