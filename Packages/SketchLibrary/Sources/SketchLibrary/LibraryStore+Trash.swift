@@ -154,33 +154,3 @@ extension LibraryStore {
     }
 }
 
-extension LibraryStore {
-    /// Walks a folder directory and inserts records for it and everything below.
-    /// NOTE: Task 10 relocates this into LibraryScanner.swift.
-    func indexSubtree(at url: URL, folderPath: String) throws {
-        let sidecar = url.appendingPathComponent(".folder.json")
-        let meta = (try? LibraryJSON.decode(FolderMetadata.self,
-                                            from: Data(contentsOf: sidecar))) ?? FolderMetadata()
-        modelContext.insert(FolderRecord(path: folderPath, favorite: meta.favorite))
-        let children = (try? FileManager.default.contentsOfDirectory(
-            at: url, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
-        for child in children {
-            let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            guard isDir else { continue }
-            if child.pathExtension == SketchbookPackage.fileExtension {
-                if let pkg = try? SketchbookPackage.open(at: child) {
-                    let m = pkg.manifest
-                    modelContext.insert(NotebookRecord(
-                        id: m.id, title: m.title, folderPath: folderPath, tags: m.tags,
-                        favorite: m.favorite, cover: m.cover, modifiedAt: m.modifiedAt,
-                        lastOpenedAt: m.lastOpenedAt))
-                }
-            } else {
-                try indexSubtree(at: child,
-                                 folderPath: folderPath.isEmpty ? child.lastPathComponent
-                                                               : "\(folderPath)/\(child.lastPathComponent)")
-            }
-        }
-        try modelContext.save()
-    }
-}

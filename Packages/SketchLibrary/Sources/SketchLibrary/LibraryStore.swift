@@ -8,6 +8,7 @@ public actor LibraryStore: ModelActor {
     public nonisolated let modelContainer: ModelContainer
     public nonisolated let modelExecutor: any ModelExecutor
     public let rootURL: URL
+    var damaged: [DamagedPackage] = []
 
     public init(rootURL: URL, modelContainer: ModelContainer) {
         self.rootURL = rootURL
@@ -34,7 +35,9 @@ public actor LibraryStore: ModelActor {
         for url in [libraryURL, trashURL, templatesURL] {
             try fm.createDirectory(at: url, withIntermediateDirectories: true)
         }
-        // Drift check / rebuild added in Task 10.
+        try reconcile()
+        // Best-effort: an un-deletable expired trash item must not block launch.
+        try? emptyExpired()
     }
 
     // MARK: - Naming
