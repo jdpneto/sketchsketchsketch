@@ -31,6 +31,9 @@ targets:
     sources: [UITests]
     dependencies:
       - target: SketchSketchSketch
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   SketchSketchSketch:
     build:
