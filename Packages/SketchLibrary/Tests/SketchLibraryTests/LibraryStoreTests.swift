@@ -304,6 +304,52 @@ final class LibraryStoreTests: XCTestCase {
         let remaining = try await store.trashItems()
         XCTAssertEqual(remaining.map(\.displayName), ["Fresh"])
     }
+
+    func testDeletePermanentlyRemovesEverything() async throws {
+        let nb = try await store.createNotebook(titled: "Gone", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        try await store.trashNotebook(id: nb.id)
+        let items = try await store.trashItems()
+        try await store.deletePermanently(trashID: items[0].id)
+        let after = try await store.trashItems()
+        XCTAssertEqual(after, [])
+        let trashDir = root.appendingPathComponent("Trash")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: trashDir.path)
+        XCTAssertEqual(leftovers, [])
+    }
+
+    func testRestoreFolderWithNameCollisionGetsSuffix() async throws {
+        _ = try await store.createFolder(named: "Uni", in: "")
+        try await store.trashFolder(path: "Uni")
+        _ = try await store.createFolder(named: "Uni", in: "")   // recreate same name
+        let items = try await store.trashItems()
+        try await store.restore(trashID: items[0].id)
+        let rootFolders = try await store.folders(in: "")
+        XCTAssertEqual(rootFolders.map(\.name), ["Uni", "Uni 2"])
+    }
+
+    func testTrashItemsNewestFirst() async throws {
+        let a = try await store.createNotebook(titled: "A", in: "",
+                                               paper: Self.defaultPaper, cover: "red")
+        let b = try await store.createNotebook(titled: "B", in: "",
+                                               paper: Self.defaultPaper, cover: "red")
+        try await store.trashNotebook(id: a.id, now: Date(timeIntervalSinceNow: -100))
+        try await store.trashNotebook(id: b.id, now: Date())
+        let items = try await store.trashItems()
+        XCTAssertEqual(items.map(\.displayName), ["B", "A"])
+    }
+
+    func testFavoriteSurvivesFolderTrashRestore() async throws {
+        _ = try await store.createFolder(named: "Uni", in: "")
+        let nb = try await store.createNotebook(titled: "N", in: "Uni",
+                                                paper: Self.defaultPaper, cover: "red")
+        try await store.setNotebookFavorite(id: nb.id, true)
+        try await store.trashFolder(path: "Uni")
+        let items = try await store.trashItems()
+        try await store.restore(trashID: items[0].id)
+        let favs = try await store.favorites()
+        XCTAssertEqual(favs.notebooks.map(\.id), [nb.id])
+    }
 }
 
 @MainActor

@@ -51,12 +51,23 @@ extension LibraryStore {
     private func moveToTrash(itemAt sourceURL: URL, info: TrashInfo) throws {
         let trashID = UUID()
         let payloadDir = trashURL.appendingPathComponent(trashID.uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: payloadDir, withIntermediateDirectories: true)
-        try FileManager.default.moveItem(
-            at: sourceURL, to: payloadDir.appendingPathComponent(info.payloadName))
-        try LibraryJSON.encode(info).write(
-            to: trashURL.appendingPathComponent("\(trashID.uuidString).trashinfo.json"),
-            options: .atomic)
+        let sidecarURL = trashURL.appendingPathComponent("\(trashID.uuidString).trashinfo.json")
+        let fm = FileManager.default
+        // Step 1: create payload directory.
+        try fm.createDirectory(at: payloadDir, withIntermediateDirectories: true)
+        var succeeded = false
+        defer {
+            if !succeeded {
+                try? fm.removeItem(at: sidecarURL)
+                try? fm.removeItem(at: payloadDir)
+            }
+        }
+        // Step 2: write sidecar atomically BEFORE moving the payload.
+        try LibraryJSON.encode(info).write(to: sidecarURL, options: .atomic)
+        // Step 3: move payload into the payload directory.
+        try fm.moveItem(at: sourceURL,
+                        to: payloadDir.appendingPathComponent(info.payloadName))
+        succeeded = true
     }
 
     /// Scanned from disk on demand; trash has no index records.
@@ -97,8 +108,8 @@ extension LibraryStore {
             destination = directoryURL(forFolder: info.originalParent).appendingPathComponent(name)
         }
         try FileManager.default.moveItem(at: payload, to: destination)
-        try deleteTrashEntry(trashID)
         try reindex(restoredAt: destination, kind: info.kind, parent: info.originalParent)
+        try deleteTrashEntry(trashID)
     }
 
     public func deletePermanently(trashID: UUID) throws {
@@ -113,8 +124,16 @@ extension LibraryStore {
 
     private func deleteTrashEntry(_ trashID: UUID) throws {
         let fm = FileManager.default
-        try? fm.removeItem(at: trashURL.appendingPathComponent(trashID.uuidString, isDirectory: true))
-        try? fm.removeItem(at: trashURL.appendingPathComponent("\(trashID.uuidString).trashinfo.json"))
+        var firstError: Error?
+        let payload = trashURL.appendingPathComponent(trashID.uuidString, isDirectory: true)
+        if fm.fileExists(atPath: payload.path) {
+            do { try fm.removeItem(at: payload) } catch { firstError = error }
+        }
+        let sidecar = trashURL.appendingPathComponent("\(trashID.uuidString).trashinfo.json")
+        if fm.fileExists(atPath: sidecar.path) {
+            do { try fm.removeItem(at: sidecar) } catch { firstError = firstError ?? error }
+        }
+        if let firstError { throw firstError }
     }
 
     /// Re-add restored item(s) to the index by reading them back from disk.
