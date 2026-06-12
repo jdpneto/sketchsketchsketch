@@ -64,9 +64,9 @@ struct TagRow: View {
                 Button("Rename") {
                     let trimmed = newName.trimmingCharacters(in: .whitespaces)
                     guard !trimmed.isEmpty, trimmed != tag else { return }
-                    try? model.store.renameTag(tag, to: trimmed)
                     let wasSelected = model.selection == .tag(tag)
                     Task {
+                        try? await model.store.renameTag(tag, to: trimmed)
                         await model.refreshSidebar()
                         if wasSelected { model.selection = .tag(trimmed) }
                     }
@@ -76,8 +76,8 @@ struct TagRow: View {
             .confirmationDialog("Delete tag \"\(tag)\" from all notebooks?",
                                 isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("Delete Tag", role: .destructive) {
-                    try? model.store.deleteTag(tag)
                     Task {
+                        try? await model.store.deleteTag(tag)
                         await model.refreshSidebar()
                         if model.selection == .tag(tag) { model.selection = .folder("") }
                     }
