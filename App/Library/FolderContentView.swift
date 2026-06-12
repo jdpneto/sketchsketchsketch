@@ -136,12 +136,6 @@ struct FolderContentView: View {
     }
 }
 
-// TEMPORARY (replaced in Tasks 15 and 17):
-extension View {
-    func itemContextMenu(folder: FolderInfo, reload: @escaping () async -> Void) -> some View { self }
-    func itemContextMenu(notebook: NotebookInfo, reload: @escaping () async -> Void) -> some View { self }
-}
-
 struct PagePlaceholderView: View {
     let notebookID: UUID
     var body: some View { Text("Page") }
