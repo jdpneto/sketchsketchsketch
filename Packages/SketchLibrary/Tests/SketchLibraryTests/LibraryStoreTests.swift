@@ -258,6 +258,52 @@ final class LibraryStoreTests: XCTestCase {
         tags = try await store.allTags()
         XCTAssertEqual(tags, ["lecture"])
     }
+
+    func testTrashAndRestoreNotebook() async throws {
+        _ = try await store.createFolder(named: "Uni", in: "")
+        let nb = try await store.createNotebook(titled: "N", in: "Uni",
+                                                paper: Self.defaultPaper, cover: "red")
+        try await store.trashNotebook(id: nb.id)
+        let afterTrash = try await store.notebooks(in: "Uni")
+        XCTAssertEqual(afterTrash, [])
+        let items = try await store.trashItems()
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].displayName, "N")
+
+        try await store.restore(trashID: items[0].id)
+        let restored = try await store.notebooks(in: "Uni")
+        XCTAssertEqual(restored.map(\.id), [nb.id])
+        let emptyTrash = try await store.trashItems()
+        XCTAssertEqual(emptyTrash, [])
+    }
+
+    func testRestoreRecreatesMissingParentFolders() async throws {
+        _ = try await store.createFolder(named: "Uni", in: "")
+        let nb = try await store.createNotebook(titled: "N", in: "Uni",
+                                                paper: Self.defaultPaper, cover: "red")
+        try await store.trashNotebook(id: nb.id)
+        try await store.trashFolder(path: "Uni")
+        let items = try await store.trashItems()
+        let nbItem = items.first { $0.kind == .notebook }!
+        try await store.restore(trashID: nbItem.id)
+        let restored = try await store.notebooks(in: "Uni")
+        XCTAssertEqual(restored.map(\.id), [nb.id])
+        let rootFolders = try await store.folders(in: "")
+        XCTAssertEqual(rootFolders.map(\.name), ["Uni"])
+    }
+
+    func testEmptyExpiredDeletesOnlyOldItems() async throws {
+        let nb = try await store.createNotebook(titled: "Old", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        let nb2 = try await store.createNotebook(titled: "Fresh", in: "",
+                                                 paper: Self.defaultPaper, cover: "red")
+        let past = Date(timeIntervalSinceNow: -40 * 24 * 3600)
+        try await store.trashNotebook(id: nb.id, now: past)
+        try await store.trashNotebook(id: nb2.id)
+        try await store.emptyExpired(now: Date())
+        let remaining = try await store.trashItems()
+        XCTAssertEqual(remaining.map(\.displayName), ["Fresh"])
+    }
 }
 
 @MainActor
