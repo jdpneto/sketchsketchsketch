@@ -1,0 +1,39 @@
+name: SketchSketchSketch
+options:
+  bundleIdPrefix: com.davidneto
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  SketchbookFormat:
+    path: Packages/SketchbookFormat
+  SketchLibrary:
+    path: Packages/SketchLibrary
+targets:
+  SketchSketchSketch:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: SketchbookFormat
+      - package: SketchLibrary
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        PRODUCT_BUNDLE_IDENTIFIER: com.davidneto.sketchsketchsketch
+  SketchUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: SketchSketchSketch
+schemes:
+  SketchSketchSketch:
+    build:
+      targets:
+        SketchSketchSketch: all
+    test:
+      targets: [SketchUITests]
