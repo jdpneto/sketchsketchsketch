@@ -149,6 +149,9 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(all.count, 2)
         let copyURL = root.appendingPathComponent("Library/\(copy.id.uuidString).sketchbook")
         XCTAssertEqual(try SketchbookPackage.open(at: copyURL).manifest.id, copy.id)
+        // Index modifiedAt must match the on-disk manifest exactly
+        let diskManifest = try SketchbookPackage.open(at: copyURL).manifest
+        XCTAssertEqual(copy.modifiedAt, diskManifest.modifiedAt)
     }
 }
 

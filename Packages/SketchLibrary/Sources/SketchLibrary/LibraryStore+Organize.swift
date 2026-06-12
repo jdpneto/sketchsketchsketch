@@ -92,6 +92,7 @@ extension LibraryStore {
         try FileManager.default.copyItem(at: sourceURL, to: destURL)
         var pkg = SketchbookPackage(url: destURL, manifest: manifest)
         try pkg.writeManifest()
+        pkg = try SketchbookPackage.open(at: destURL)
         let copy = NotebookRecord(id: manifest.id, title: manifest.title,
                                   folderPath: record.folderPath, tags: manifest.tags,
                                   favorite: false, cover: manifest.cover,
