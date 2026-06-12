@@ -136,7 +136,3 @@ struct FolderContentView: View {
     }
 }
 
-struct PagePlaceholderView: View {
-    let notebookID: UUID
-    var body: some View { Text("Page") }
-}
