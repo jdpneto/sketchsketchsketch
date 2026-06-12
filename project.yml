@@ -20,6 +20,8 @@ targets:
       base:
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
+        DEVELOPMENT_TEAM: BZ7UTZY2UQ
+        CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -34,6 +36,8 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        DEVELOPMENT_TEAM: BZ7UTZY2UQ
+        CODE_SIGN_STYLE: Automatic
 schemes:
   SketchSketchSketch:
     build:
