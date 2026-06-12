@@ -417,6 +417,32 @@ final class LibraryStoreTests: XCTestCase {
         let listed = try await store.notebooks(in: "")
         XCTAssertEqual(listed.first?.tags, ["exam", "lecture"])
     }
+
+    func testImportListAndUseCustomTemplate() async throws {
+        let source = root.appendingPathComponent("paper.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: source) // content doesn't matter to the store
+        let template = try await store.importTemplate(from: source, named: "Cornell")
+        let imported = try await store.templates()
+        XCTAssertEqual(imported.map(\.name), ["Cornell"])
+
+        // Using it copies the file INTO the package (self-contained packages, spec §2)
+        let nb = try await store.createNotebook(
+            titled: "N", in: "",
+            paper: PaperSpec(template: .custom, customRef: nil, size: .a4, orientation: .portrait),
+            cover: "red", customTemplate: template.id)
+        let pkgURL = root.appendingPathComponent("Library/\(nb.id.uuidString).sketchbook")
+        let manifest = try SketchbookPackage.open(at: pkgURL).manifest
+        XCTAssertNotNil(manifest.paper.customRef)
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: pkgURL.appendingPathComponent(manifest.paper.customRef!).path))
+
+        try await store.deleteTemplate(id: template.id)
+        let remaining = try await store.templates()
+        XCTAssertEqual(remaining, [])
+        // Already-created notebook keeps its embedded copy
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: pkgURL.appendingPathComponent(manifest.paper.customRef!).path))
+    }
 }
 
 @MainActor
