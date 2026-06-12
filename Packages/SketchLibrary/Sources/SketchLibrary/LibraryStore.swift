@@ -39,6 +39,16 @@ public actor LibraryStore: ModelActor {
 
     // MARK: - Naming
 
+    /// Trims, replaces "/", rejects empty/"."/"..". Shared by create and rename paths.
+    func sanitizedFolderName(_ requested: String) throws -> String {
+        let sanitized = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+        guard !sanitized.isEmpty, sanitized != ".", sanitized != ".." else {
+            throw LibraryError.invalidName(requested)
+        }
+        return sanitized
+    }
+
     /// "Work" -> "Work 2" -> "Work 3" until unique among sibling directories.
     func availableFolderName(_ requested: String, in parent: String) -> String {
         let trimmed = requested.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,11 +66,7 @@ public actor LibraryStore: ModelActor {
     // MARK: - Create
 
     public func createFolder(named requested: String, in parent: String) throws -> FolderInfo {
-        let sanitized = requested.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/", with: "-")
-        guard !sanitized.isEmpty, sanitized != ".", sanitized != ".." else {
-            throw LibraryError.invalidName(requested)
-        }
+        let sanitized = try sanitizedFolderName(requested)
         if !parent.isEmpty {
             guard FileManager.default.fileExists(atPath: directoryURL(forFolder: parent).path)
             else { throw LibraryError.folderNotFound(parent) }

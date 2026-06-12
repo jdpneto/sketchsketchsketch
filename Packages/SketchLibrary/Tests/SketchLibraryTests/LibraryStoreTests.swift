@@ -153,6 +153,46 @@ final class LibraryStoreTests: XCTestCase {
         let diskManifest = try SketchbookPackage.open(at: copyURL).manifest
         XCTAssertEqual(copy.modifiedAt, diskManifest.modifiedAt)
     }
+
+    func testDuplicateResetsLastOpenedAt() async throws {
+        let nb = try await store.createNotebook(titled: "N", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        // Simulate the source having been opened (markOpened arrives in a later task)
+        let srcURL = root.appendingPathComponent("Library/\(nb.id.uuidString).sketchbook")
+        var src = try SketchbookPackage.open(at: srcURL)
+        src.manifest.lastOpenedAt = Date()
+        try src.writeManifest(touch: false)
+
+        let copy = try await store.duplicateNotebook(id: nb.id)
+        XCTAssertNil(copy.lastOpenedAt)
+        let copyURL = root.appendingPathComponent("Library/\(copy.id.uuidString).sketchbook")
+        let diskManifest = try SketchbookPackage.open(at: copyURL).manifest
+        XCTAssertNil(diskManifest.lastOpenedAt)
+    }
+
+    func testRenameFolderRejectsInvalidNames() async throws {
+        _ = try await store.createFolder(named: "Ok", in: "")
+        for bad in ["   ", ".", ".."] {
+            do {
+                _ = try await store.renameFolder(path: "Ok", to: bad)
+                XCTFail("expected invalidName for \(bad)")
+            } catch let error as LibraryError {
+                guard case .invalidName = error else { return XCTFail("wrong error \(error)") }
+            }
+        }
+    }
+
+    func testRenameFolderCollisionGetsSuffix() async throws {
+        _ = try await store.createFolder(named: "A", in: "")
+        _ = try await store.createFolder(named: "B", in: "")
+        let newPath = try await store.renameFolder(path: "A", to: "B")
+        XCTAssertEqual(newPath, "B 2")
+    }
+
+    func testMoveFolderRejectsExactSelf() async throws {
+        _ = try await store.createFolder(named: "A", in: "")
+        await XCTAssertThrowsErrorAsync(try await self.store.moveFolder(path: "A", toFolder: "A"))
+    }
 }
 
 @MainActor
