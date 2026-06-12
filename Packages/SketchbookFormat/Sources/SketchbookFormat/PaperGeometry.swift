@@ -15,8 +15,9 @@ public enum PaperGeometry {
     }
 
     public static func gridLines(in size: CGSize) -> (xs: [CGFloat], ys: [CGFloat]) {
-        (Array(stride(from: 0, through: size.width, by: gridSpacing)),
-         Array(stride(from: 0, through: size.height, by: gridSpacing)))
+        guard size.width > 0, size.height > 0 else { return ([], []) }
+        return (Array(stride(from: 0, through: size.width, by: gridSpacing)),
+                Array(stride(from: 0, through: size.height, by: gridSpacing)))
     }
 
     public static func dotPositions(in size: CGSize) -> [CGPoint] {
