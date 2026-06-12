@@ -24,6 +24,7 @@ struct NotebookContextMenu: ViewModifier {
                     Task {
                         _ = try? await model.store.duplicateNotebook(id: notebook.id)
                         await reload()
+                        await model.refreshSidebar()
                     }
                 }
                 Button(notebook.favorite ? "Unfavorite" : "Favorite",
@@ -31,6 +32,7 @@ struct NotebookContextMenu: ViewModifier {
                     Task {
                         try? await model.store.setNotebookFavorite(id: notebook.id, !notebook.favorite)
                         await reload()
+                        await model.refreshSidebar()
                     }
                 }
                 Button("Tags…", systemImage: "tag") { showTags = true }
@@ -43,8 +45,11 @@ struct NotebookContextMenu: ViewModifier {
                 TextField("Title", text: $newTitle)
                 Button("Rename") {
                     Task {
-                        try? await model.store.renameNotebook(id: notebook.id, to: newTitle)
+                        let trimmed = newTitle.trimmingCharacters(in: .whitespaces)
+                        guard !trimmed.isEmpty else { return }
+                        try? await model.store.renameNotebook(id: notebook.id, to: trimmed)
                         await reload()
+                        await model.refreshSidebar()
                     }
                 }
                 Button("Cancel", role: .cancel) {}
@@ -55,6 +60,7 @@ struct NotebookContextMenu: ViewModifier {
                     Task {
                         try? await model.store.trashNotebook(id: notebook.id)
                         await reload()
+                        await model.refreshSidebar()
                     }
                 }
             }
@@ -105,7 +111,9 @@ struct FolderContextMenu: ViewModifier {
                 TextField("Name", text: $newName)
                 Button("Rename") {
                     Task {
-                        _ = try? await model.store.renameFolder(path: folder.path, to: newName)
+                        let trimmed = newName.trimmingCharacters(in: .whitespaces)
+                        guard !trimmed.isEmpty else { return }
+                        _ = try? await model.store.renameFolder(path: folder.path, to: trimmed)
                         await reload()
                         await model.refreshSidebar()
                     }
