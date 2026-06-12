@@ -4,18 +4,15 @@ import SketchbookFormat
 
 /// Single mutation gateway for the library. Filesystem first, index second
 /// (the index is a rebuildable cache — see spec §3).
-@ModelActor
-public actor LibraryStore {
-    // nonisolated(unsafe) var with a sentinel default so the @ModelActor-generated
-    // init(modelContainer:) compiles; our custom init always overwrites it.
-    // URL is Sendable so this is safe — treat as effectively immutable after init.
-    public nonisolated(unsafe) var rootURL: URL = URL(fileURLWithPath: "/")
+public actor LibraryStore: ModelActor {
+    public nonisolated let modelContainer: ModelContainer
+    public nonisolated let modelExecutor: any ModelExecutor
+    public let rootURL: URL
 
     public init(rootURL: URL, modelContainer: ModelContainer) {
         self.rootURL = rootURL
-        let context = ModelContext(modelContainer)
-        self.modelExecutor = DefaultSerialModelExecutor(modelContext: context)
         self.modelContainer = modelContainer
+        self.modelExecutor = DefaultSerialModelExecutor(modelContext: ModelContext(modelContainer))
     }
 
     public var libraryURL: URL { rootURL.appendingPathComponent("Library", isDirectory: true) }
@@ -59,13 +56,16 @@ public actor LibraryStore {
     // MARK: - Create
 
     public func createFolder(named requested: String, in parent: String) throws -> FolderInfo {
-        let trimmed = requested.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw LibraryError.invalidName(requested) }
+        let sanitized = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+        guard !sanitized.isEmpty, sanitized != ".", sanitized != ".." else {
+            throw LibraryError.invalidName(requested)
+        }
         if !parent.isEmpty {
             guard FileManager.default.fileExists(atPath: directoryURL(forFolder: parent).path)
             else { throw LibraryError.folderNotFound(parent) }
         }
-        let name = availableFolderName(trimmed, in: parent)
+        let name = availableFolderName(sanitized, in: parent)
         let path = parent.isEmpty ? name : "\(parent)/\(name)"
         let url = directoryURL(forFolder: path)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -74,6 +74,7 @@ public actor LibraryStore {
                                            options: .atomic)
         let record = FolderRecord(path: path, favorite: meta.favorite)
         modelContext.insert(record)
+        // FS op already succeeded; if save() throws, disk is truth and reconcile (Task 10) recovers the index.
         try modelContext.save()
         return FolderInfo(path: path, name: name, favorite: false)
     }
@@ -88,6 +89,7 @@ public actor LibraryStore {
                                     tags: [], favorite: false, cover: cover,
                                     modifiedAt: pkg.manifest.modifiedAt, lastOpenedAt: nil)
         modelContext.insert(record)
+        // FS op already succeeded; if save() throws, disk is truth and reconcile (Task 10) recovers the index.
         try modelContext.save()
         return info(from: record)
     }
