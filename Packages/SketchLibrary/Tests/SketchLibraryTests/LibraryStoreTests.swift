@@ -193,6 +193,49 @@ final class LibraryStoreTests: XCTestCase {
         _ = try await store.createFolder(named: "A", in: "")
         await XCTAssertThrowsErrorAsync(try await self.store.moveFolder(path: "A", toFolder: "A"))
     }
+
+    func testFavoriteNotebookPersistsToManifest() async throws {
+        let nb = try await store.createNotebook(titled: "N", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        try await store.setNotebookFavorite(id: nb.id, true)
+        let favs = try await store.favorites()
+        XCTAssertEqual(favs.notebooks.map(\.id), [nb.id])
+        let pkgURL = root.appendingPathComponent("Library/\(nb.id.uuidString).sketchbook")
+        XCTAssertTrue(try SketchbookPackage.open(at: pkgURL).manifest.favorite)
+    }
+
+    func testFavoriteFolderPersistsToSidecar() async throws {
+        let folder = try await store.createFolder(named: "Uni", in: "")
+        try await store.setFolderFavorite(path: folder.path, true)
+        let favs = try await store.favorites()
+        XCTAssertEqual(favs.folders.map(\.path), ["Uni"])
+        let data = try Data(contentsOf: root.appendingPathComponent("Library/Uni/.folder.json"))
+        XCTAssertTrue(try LibraryJSON.decode(FolderMetadata.self, from: data).favorite)
+    }
+
+    func testTagsRoundTripAndRename() async throws {
+        let a = try await store.createNotebook(titled: "A", in: "",
+                                               paper: Self.defaultPaper, cover: "red")
+        let b = try await store.createNotebook(titled: "B", in: "",
+                                               paper: Self.defaultPaper, cover: "red")
+        try await store.setTags(id: a.id, tags: ["exam", "lecture"])
+        try await store.setTags(id: b.id, tags: ["exam"])
+        var tags = try await store.allTags()
+        XCTAssertEqual(tags, ["exam", "lecture"])
+        let tagged = try await store.notebooks(tagged: "exam")
+        XCTAssertEqual(tagged.count, 2)
+
+        try await store.renameTag("exam", to: "final")
+        tags = try await store.allTags()
+        XCTAssertEqual(tags, ["final", "lecture"])
+        let aURL = root.appendingPathComponent("Library/\(a.id.uuidString).sketchbook")
+        XCTAssertEqual(try SketchbookPackage.open(at: aURL).manifest.tags.sorted(),
+                       ["final", "lecture"])
+
+        try await store.deleteTag("final")
+        tags = try await store.allTags()
+        XCTAssertEqual(tags, ["lecture"])
+    }
 }
 
 @MainActor
