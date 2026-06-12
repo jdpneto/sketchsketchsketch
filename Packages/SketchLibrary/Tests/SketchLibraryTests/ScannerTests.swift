@@ -68,4 +68,68 @@ final class ScannerTests: XCTestCase {
         let damaged = await store.damagedPackages()       // (non-throwing)
         XCTAssertEqual(damaged.count, 1)                  // …but surfaced (spec §6)
     }
+
+    func testInSyncReconcileDoesNotRebuild() async throws {
+        let store = try LibraryStoreTests.makeStore(root: root)
+        try await store.bootstrap()
+        let nb = try await store.createNotebook(titled: "Original", in: "",
+                                                paper: LibraryStoreTests.defaultPaper, cover: "red")
+        // Externally edit the manifest CONTENT (same UUID, same location) — structural sets unchanged.
+        let pkgURL = root.appendingPathComponent("Library/\(nb.id.uuidString).sketchbook")
+        var pkg = try SketchbookPackage.open(at: pkgURL)
+        pkg.manifest.title = "Externally Edited"
+        try pkg.writeManifest(touch: false)
+
+        try await store.reconcile()
+        // No rebuild ran, so the index still holds the old title (content drift is out of scope).
+        let listed = try await store.notebooks(in: "")
+        XCTAssertEqual(listed.first?.title, "Original")
+    }
+
+    func testDamagedPackageDoesNotForcePermanentRebuild() async throws {
+        let store = try LibraryStoreTests.makeStore(root: root)
+        try await store.bootstrap()
+        _ = try await store.createNotebook(titled: "Good", in: "",
+                                           paper: LibraryStoreTests.defaultPaper, cover: "red")
+        let bad = try SketchbookPackage.create(in: root.appendingPathComponent("Library"),
+                                               title: "Bad", paper: LibraryStoreTests.defaultPaper,
+                                               cover: "red")
+        try Data("garbage".utf8).write(to: bad.url.appendingPathComponent("manifest.json"))
+        try await store.reconcile()   // rebuild happens; Bad quarantined
+        let damagedOnce = await store.damagedPackages()
+        XCTAssertEqual(damagedOnce.count, 1)
+
+        // Mark the index state, then reconcile again: must be a NO-OP (no rebuild) —
+        // verify via the same external-edit trick on the good notebook.
+        let goodInfoList = try await store.notebooks(in: "")
+        let goodID = goodInfoList[0].id
+        let goodURL = root.appendingPathComponent("Library/\(goodID.uuidString).sketchbook")
+        var goodPkg = try SketchbookPackage.open(at: goodURL)
+        goodPkg.manifest.title = "Edited"
+        try goodPkg.writeManifest(touch: false)
+        try await store.reconcile()
+        let after = try await store.notebooks(in: "")
+        XCTAssertEqual(after.first?.title, "Good")   // no rebuild ran
+    }
+
+    func testRepairedPackageLeavesDamagedListOnReconcile() async throws {
+        let store = try LibraryStoreTests.makeStore(root: root)
+        try await store.bootstrap()
+        let bad = try SketchbookPackage.create(in: root.appendingPathComponent("Library"),
+                                               title: "Fixable", paper: LibraryStoreTests.defaultPaper,
+                                               cover: "red")
+        let goodManifestData = try bad.manifest.encoded()   // keep a valid copy
+        try Data("garbage".utf8).write(to: bad.url.appendingPathComponent("manifest.json"))
+        try await store.reconcile()
+        let damagedBefore = await store.damagedPackages()
+        XCTAssertEqual(damagedBefore.count, 1)
+
+        // Repair on disk, reconcile again → revalidation triggers rebuild → indexed, list cleared.
+        try goodManifestData.write(to: bad.url.appendingPathComponent("manifest.json"))
+        try await store.reconcile()
+        let damagedAfter = await store.damagedPackages()
+        XCTAssertEqual(damagedAfter, [])
+        let listed = try await store.notebooks(in: "")
+        XCTAssertEqual(listed.map(\.title), ["Fixable"])
+    }
 }
