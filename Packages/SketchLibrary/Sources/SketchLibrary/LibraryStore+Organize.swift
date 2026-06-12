@@ -19,7 +19,8 @@ extension LibraryStore {
     @discardableResult
     public func renameFolder(path: String, to requested: String) throws -> String {
         let record = try folderRecord(path: path)
-        let newName = availableFolderName(requested, in: record.parentPath)
+        let cleaned = try sanitizedFolderName(requested)
+        let newName = availableFolderName(cleaned, in: record.parentPath)
         let newPath = record.parentPath.isEmpty ? newName : "\(record.parentPath)/\(newName)"
         try FileManager.default.moveItem(at: directoryURL(forFolder: path),
                                          to: directoryURL(forFolder: newPath))
@@ -88,6 +89,7 @@ extension LibraryStore {
         manifest.title = record.title + " copy"
         manifest.createdAt = Date()
         manifest.favorite = false
+        manifest.lastOpenedAt = nil
         let destURL = packageURL(id: manifest.id, folderPath: record.folderPath)
         try FileManager.default.copyItem(at: sourceURL, to: destURL)
         var pkg = SketchbookPackage(url: destURL, manifest: manifest)
