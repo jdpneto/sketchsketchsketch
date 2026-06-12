@@ -25,6 +25,14 @@ public struct PaperSpec: Codable, Equatable, Sendable {
     public var size: PageSize
     public var orientation: PageOrientation
 
+    public init(template: PaperTemplate, customRef: String? = nil,
+                size: PageSize, orientation: PageOrientation) {
+        self.template = template
+        self.customRef = customRef
+        self.size = size
+        self.orientation = orientation
+    }
+
     /// Page size in points with orientation applied.
     public var renderSize: CGSize {
         let s = size.pointSize
@@ -44,7 +52,7 @@ public struct NotebookManifest: Codable, Equatable, Sendable {
         }
     }
 
-    public let formatVersion: Int
+    public var formatVersion: Int
     public var id: UUID
     public var title: String
     public var createdAt: Date
