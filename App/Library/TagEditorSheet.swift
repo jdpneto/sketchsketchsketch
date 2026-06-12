@@ -10,6 +10,7 @@ struct TagEditorSheet: View {
     @State private var tags: [String] = []
     @State private var knownTags: [String] = []
     @State private var newTag = ""
+    @State private var saveFailed = false
 
     var body: some View {
         NavigationStack {
@@ -42,10 +43,16 @@ struct TagEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
                         Task {
-                            try? await model.store.setTags(id: notebook.id, tags: tags)
-                            await onDone()
-                            await model.refreshSidebar()
-                            dismiss()
+                            do {
+                                try await model.store.setTags(id: notebook.id, tags: tags)
+                                await onDone()
+                                await model.refreshSidebar()
+                                dismiss()
+                            } catch {
+                                await onDone()
+                                await model.refreshSidebar()
+                                saveFailed = true
+                            }
                         }
                     }
                 }
@@ -56,6 +63,11 @@ struct TagEditorSheet: View {
             .task {
                 tags = notebook.tags
                 knownTags = (try? await model.store.allTags()) ?? []
+            }
+            .alert("Couldn't save tags", isPresented: $saveFailed) {
+                Button("OK", role: .cancel) { dismiss() }
+            } message: {
+                Text("This notebook is no longer available.")
             }
         }
     }

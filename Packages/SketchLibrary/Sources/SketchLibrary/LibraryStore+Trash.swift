@@ -81,6 +81,16 @@ extension LibraryStore {
                       let data = try? Data(contentsOf: url),
                       let info = try? LibraryJSON.decode(TrashInfo.self, from: data)
                 else { return nil }
+                let payload = trashURL.appendingPathComponent(idString, isDirectory: true)
+                    .appendingPathComponent(info.payloadName)
+                guard FileManager.default.fileExists(atPath: payload.path) else {
+                    // Orphaned sidecar (e.g. restore completed but entry deletion failed) — heal.
+                    try? FileManager.default.removeItem(
+                        at: trashURL.appendingPathComponent("\(idString).trashinfo.json"))
+                    try? FileManager.default.removeItem(
+                        at: trashURL.appendingPathComponent(idString, isDirectory: true))
+                    return nil
+                }
                 return TrashItem(id: id, kind: info.kind, displayName: info.displayName,
                                  originalParent: info.originalParent, trashedAt: info.trashedAt)
             }
@@ -117,9 +127,11 @@ extension LibraryStore {
     }
 
     public func emptyExpired(now: Date = Date()) throws {
+        var firstError: Error?
         for item in try trashItems() where now.timeIntervalSince(item.trashedAt) > Self.trashRetention {
-            try deleteTrashEntry(item.id)
+            do { try deleteTrashEntry(item.id) } catch { firstError = firstError ?? error }
         }
+        if let firstError { throw firstError }
     }
 
     private func deleteTrashEntry(_ trashID: UUID) throws {

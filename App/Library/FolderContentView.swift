@@ -15,6 +15,7 @@ struct FolderContentView: View {
     @State private var showNewNotebook = false
     @State private var newFolderName = ""
     @State private var showNewFolder = false
+    @State private var folderActionFailed = false
 
     private let columns = [GridItem(.adaptive(minimum: 140, maximum: 180), spacing: 20)]
 
@@ -82,13 +83,25 @@ struct FolderContentView: View {
                 let name = newFolderName.trimmingCharacters(in: .whitespaces)
                 guard !name.isEmpty else { return }
                 Task {
-                    _ = try? await model.store.createFolder(named: name, in: folderPath)
-                    newFolderName = ""
-                    await reload()
-                    await model.refreshSidebar()
+                    do {
+                        _ = try await model.store.createFolder(named: name, in: folderPath)
+                        newFolderName = ""
+                        await reload()
+                        await model.refreshSidebar()
+                    } catch {
+                        newFolderName = ""
+                        await reload()
+                        await model.refreshSidebar()
+                        folderActionFailed = true
+                    }
                 }
             }
             Button("Cancel", role: .cancel) { newFolderName = "" }
+        }
+        .alert("Couldn't create the folder", isPresented: $folderActionFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("This location is no longer available. The library has been refreshed.")
         }
         .task(id: TaskKey(mode: mode, folderPath: folderPath, search: searchText)) {
             await reload()
@@ -133,6 +146,7 @@ struct FolderContentView: View {
             try? await model.store.moveNotebook(id: id, toFolder: destination)
         }
         await reload()
+        await model.refreshSidebar()
     }
 }
 

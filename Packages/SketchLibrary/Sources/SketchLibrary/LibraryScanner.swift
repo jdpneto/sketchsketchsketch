@@ -62,10 +62,9 @@ extension LibraryStore {
             for child in children {
                 let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                 guard isDir else { continue }
-                if child.pathExtension == SketchbookPackage.fileExtension {
-                    if let id = UUID(uuidString: child.deletingPathExtension().lastPathComponent) {
-                        notebooks.insert(id)
-                    }
+                if child.pathExtension == SketchbookPackage.fileExtension,
+                   let id = UUID(uuidString: child.deletingPathExtension().lastPathComponent) {
+                    notebooks.insert(id)
                 } else {
                     let childPath = path.isEmpty ? child.lastPathComponent
                                                  : "\(path)/\(child.lastPathComponent)"
@@ -96,7 +95,8 @@ extension LibraryStore {
         for child in children {
             let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             guard isDir else { continue }
-            if child.pathExtension == SketchbookPackage.fileExtension {
+            if child.pathExtension == SketchbookPackage.fileExtension,
+               UUID(uuidString: child.deletingPathExtension().lastPathComponent) != nil {
                 do {
                     let m = try SketchbookPackage.open(at: child).manifest
                     modelContext.insert(NotebookRecord(

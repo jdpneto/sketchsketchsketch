@@ -132,4 +132,32 @@ final class ScannerTests: XCTestCase {
         let listed = try await store.notebooks(in: "")
         XCTAssertEqual(listed.map(\.title), ["Fixable"])
     }
+
+    func testFolderNamedLikePackageExtensionIsRejected() async throws {
+        let store = try LibraryStoreTests.makeStore(root: root)
+        try await store.bootstrap()
+        do {
+            _ = try await store.createFolder(named: "homework.sketchbook", in: "")
+            XCTFail("expected invalidName")
+        } catch let error as LibraryError {
+            guard case .invalidName = error else { return XCTFail("wrong error \(error)") }
+        }
+    }
+
+    func testPreexistingFolderWithPackageExtensionSurvivesRebuild() async throws {
+        let store = try LibraryStoreTests.makeStore(root: root)
+        try await store.bootstrap()
+        // Simulate a folder that slipped in before the guard existed (e.g. from an older version).
+        let dir = root.appendingPathComponent("Library/notes.sketchbook/inner", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        _ = try SketchbookPackage.create(in: dir, title: "Hidden",
+                                         paper: LibraryStoreTests.defaultPaper, cover: "red")
+        try await store.reconcile()
+        let folders = try await store.folders(in: "")
+        XCTAssertEqual(folders.map(\.name), ["notes.sketchbook"])
+        let inner = try await store.notebooks(in: "notes.sketchbook/inner")
+        XCTAssertEqual(inner.map(\.title), ["Hidden"])
+        let damaged = await store.damagedPackages()
+        XCTAssertEqual(damaged, [])
+    }
 }

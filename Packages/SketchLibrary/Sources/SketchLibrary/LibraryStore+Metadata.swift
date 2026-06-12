@@ -85,8 +85,8 @@ extension LibraryStore {
         // Partial failure: manifests written so far remain on disk; index save is deferred to end.
         // Consistency restored by the index-rebuild pass (Task 10) on next launch.
         for record in try modelContext.fetch(FetchDescriptor<NotebookRecord>()) {
-            let newTags = Array(Set(transform(record.tags))).sorted()
-            guard newTags != record.tags.sorted() else { continue }
+            let newTags = Self.normalizedTags(transform(record.tags))
+            guard newTags != record.tags else { continue }
             var pkg = try SketchbookPackage.open(
                 at: packageURL(id: record.id, folderPath: record.folderPath))
             pkg.manifest.tags = newTags

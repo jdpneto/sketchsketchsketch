@@ -11,6 +11,7 @@ struct NotebookContextMenu: ViewModifier {
     @State private var showMove = false
     @State private var showTags = false
     @State private var confirmDelete = false
+    @State private var actionFailed = false
 
     func body(content: Content) -> some View {
         content
@@ -46,7 +47,7 @@ struct NotebookContextMenu: ViewModifier {
                 Button("Rename") {
                     Task {
                         let trimmed = newTitle.trimmingCharacters(in: .whitespaces)
-                        guard !trimmed.isEmpty else { return }
+                        guard !trimmed.isEmpty, trimmed != notebook.title else { return }
                         try? await model.store.renameNotebook(id: notebook.id, to: trimmed)
                         await reload()
                         await model.refreshSidebar()
@@ -66,9 +67,19 @@ struct NotebookContextMenu: ViewModifier {
             }
             .sheet(isPresented: $showMove) {
                 MoveSheet(itemName: notebook.title) { destination in
-                    try? await model.store.moveNotebook(id: notebook.id, toFolder: destination)
+                    do {
+                        try await model.store.moveNotebook(id: notebook.id, toFolder: destination)
+                    } catch {
+                        actionFailed = true
+                    }
                     await reload()
+                    await model.refreshSidebar()
                 }
+            }
+            .alert("Couldn't complete the action", isPresented: $actionFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("The item or destination is no longer available. The library has been refreshed.")
             }
             .sheet(isPresented: $showTags) {
                 TagEditorSheet(notebook: notebook) { await reload() }
@@ -85,6 +96,7 @@ struct FolderContextMenu: ViewModifier {
     @State private var newName = ""
     @State private var showMove = false
     @State private var confirmDelete = false
+    @State private var actionFailed = false
 
     func body(content: Content) -> some View {
         content
@@ -112,8 +124,12 @@ struct FolderContextMenu: ViewModifier {
                 Button("Rename") {
                     Task {
                         let trimmed = newName.trimmingCharacters(in: .whitespaces)
-                        guard !trimmed.isEmpty else { return }
-                        _ = try? await model.store.renameFolder(path: folder.path, to: trimmed)
+                        guard !trimmed.isEmpty, trimmed != folder.name else { return }
+                        if let newPath = try? await model.store.renameFolder(path: folder.path, to: trimmed) {
+                            if model.selection == .folder(folder.path) {
+                                model.selection = .folder(newPath)
+                            }
+                        }
                         await reload()
                         await model.refreshSidebar()
                     }
@@ -132,10 +148,19 @@ struct FolderContextMenu: ViewModifier {
             }
             .sheet(isPresented: $showMove) {
                 MoveSheet(itemName: folder.name) { destination in
-                    try? await model.store.moveFolder(path: folder.path, toFolder: destination)
+                    do {
+                        try await model.store.moveFolder(path: folder.path, toFolder: destination)
+                    } catch {
+                        actionFailed = true
+                    }
                     await reload()
                     await model.refreshSidebar()
                 }
+            }
+            .alert("Couldn't complete the action", isPresented: $actionFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("The item or destination is no longer available. The library has been refreshed.")
             }
     }
 }

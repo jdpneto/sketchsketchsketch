@@ -7,6 +7,7 @@ extension LibraryStore {
 
     public func renameNotebook(id: UUID, to newTitle: String) throws {
         let record = try notebookRecord(id: id)
+        guard newTitle != record.title else { return }
         var pkg = try SketchbookPackage.open(at: packageURL(id: id, folderPath: record.folderPath))
         pkg.manifest.title = newTitle
         try pkg.writeManifest()
@@ -20,6 +21,7 @@ extension LibraryStore {
     public func renameFolder(path: String, to requested: String) throws -> String {
         let record = try folderRecord(path: path)
         let cleaned = try sanitizedFolderName(requested)
+        guard cleaned != record.name else { return path }   // no-op rename
         let newName = availableFolderName(cleaned, in: record.parentPath)
         let newPath = record.parentPath.isEmpty ? newName : "\(record.parentPath)/\(newName)"
         try FileManager.default.moveItem(at: directoryURL(forFolder: path),
@@ -49,6 +51,7 @@ extension LibraryStore {
         guard FileManager.default.fileExists(atPath: directoryURL(forFolder: destination).path)
         else { throw LibraryError.folderNotFound(destination) }
         let record = try folderRecord(path: path)
+        guard record.parentPath != destination else { return }   // already there
         let newName = availableFolderName(record.name, in: destination)
         let newPath = destination.isEmpty ? newName : "\(destination)/\(newName)"
         try FileManager.default.moveItem(at: directoryURL(forFolder: path),
