@@ -17,8 +17,12 @@ extension LibraryStore {
     public func setFolderFavorite(path: String, _ favorite: Bool) throws {
         let record = try folderRecord(path: path)
         let sidecarURL = directoryURL(forFolder: path).appendingPathComponent(".folder.json")
-        var meta = (try? LibraryJSON.decode(FolderMetadata.self,
-                                            from: Data(contentsOf: sidecarURL))) ?? FolderMetadata()
+        var meta: FolderMetadata
+        if FileManager.default.fileExists(atPath: sidecarURL.path) {
+            meta = try LibraryJSON.decode(FolderMetadata.self, from: Data(contentsOf: sidecarURL))
+        } else {
+            meta = FolderMetadata()
+        }
         meta.favorite = favorite
         try LibraryJSON.encode(meta).write(to: sidecarURL, options: .atomic)
         record.favorite = favorite
@@ -41,11 +45,13 @@ extension LibraryStore {
     public func setTags(id: UUID, tags: [String]) throws {
         let cleaned = tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        var seen = Set<String>()
+        let deduped = cleaned.filter { seen.insert($0).inserted }
         let record = try notebookRecord(id: id)
         var pkg = try SketchbookPackage.open(at: packageURL(id: id, folderPath: record.folderPath))
-        pkg.manifest.tags = cleaned
+        pkg.manifest.tags = deduped
         try pkg.writeManifest(touch: false)
-        record.tags = cleaned
+        record.tags = deduped
         try modelContext.save()
     }
 
@@ -69,6 +75,8 @@ extension LibraryStore {
     }
 
     private func retagAll(_ transform: ([String]) -> [String]) throws {
+        // Partial failure: manifests written so far remain on disk; index save is deferred to end.
+        // Consistency restored by the index-rebuild pass (Task 10) on next launch.
         for record in try modelContext.fetch(FetchDescriptor<NotebookRecord>()) {
             let newTags = Array(Set(transform(record.tags))).sorted()
             guard newTags != record.tags.sorted() else { continue }

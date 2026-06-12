@@ -213,6 +213,28 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertTrue(try LibraryJSON.decode(FolderMetadata.self, from: data).favorite)
     }
 
+    func testSetTagsDeduplicates() async throws {
+        let nb = try await store.createNotebook(titled: "N", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        try await store.setTags(id: nb.id, tags: ["a", "a", " a ", "b"])
+        let listed = try await store.notebooks(in: "")
+        XCTAssertEqual(listed.first?.tags, ["a", "b"])
+        let pkgURL = root.appendingPathComponent("Library/\(nb.id.uuidString).sketchbook")
+        XCTAssertEqual(try SketchbookPackage.open(at: pkgURL).manifest.tags, ["a", "b"])
+    }
+
+    func testRenameTagMergesIntoExisting() async throws {
+        let nb = try await store.createNotebook(titled: "N", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        try await store.setTags(id: nb.id, tags: ["exam", "lecture"])
+        try await store.renameTag("exam", to: "lecture")
+        let tagged = try await store.notebooks(tagged: "lecture")
+        XCTAssertEqual(tagged.count, 1)
+        XCTAssertEqual(tagged.first?.tags, ["lecture"])
+        let tags = try await store.allTags()
+        XCTAssertEqual(tags, ["lecture"])
+    }
+
     func testTagsRoundTripAndRename() async throws {
         let a = try await store.createNotebook(titled: "A", in: "",
                                                paper: Self.defaultPaper, cover: "red")
