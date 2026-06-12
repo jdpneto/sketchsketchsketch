@@ -38,6 +38,17 @@ final class SketchbookPackageTests: XCTestCase {
         XCTAssertEqual(try SketchbookPackage.open(at: pkg.url).manifest.title, "New")
     }
 
+    func testOpenCorruptManifestThrows() throws {
+        let pkg = try SketchbookPackage.create(in: tempDir, title: "X",
+            paper: PaperSpec(template: .blank, size: .a4, orientation: .portrait), cover: "gray")
+        try "not json".write(to: pkg.manifestURL, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try SketchbookPackage.open(at: pkg.url)) { error in
+            guard case FormatError.corruptManifest = error else {
+                return XCTFail("wrong error: \(error)")
+            }
+        }
+    }
+
     func testOpenMissingManifestThrows() throws {
         let bogus = tempDir.appendingPathComponent("X.sketchbook", isDirectory: true)
         try FileManager.default.createDirectory(at: bogus, withIntermediateDirectories: true)

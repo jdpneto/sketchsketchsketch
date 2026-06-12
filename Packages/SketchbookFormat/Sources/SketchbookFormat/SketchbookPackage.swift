@@ -23,12 +23,15 @@ public struct SketchbookPackage: Sendable {
         let manifest = NotebookManifest.new(title: title, paper: paper, cover: cover, now: now)
         let url = directory.appendingPathComponent(
             "\(manifest.id.uuidString).\(fileExtension)", isDirectory: true)
+        var succeeded = false
+        defer { if !succeeded { try? FileManager.default.removeItem(at: url) } }
         var pkg = SketchbookPackage(url: url, manifest: manifest)
         let fm = FileManager.default
         try fm.createDirectory(at: pkg.pagesURL, withIntermediateDirectories: true)
         try fm.createDirectory(at: pkg.assetsURL, withIntermediateDirectories: true)
         try Data().write(to: pkg.pageFileURL(for: manifest.pages[0].id))
         try pkg.writeManifest(touch: false)
+        succeeded = true
         return pkg
     }
 
