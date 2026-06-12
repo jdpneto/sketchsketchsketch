@@ -61,4 +61,35 @@ final class LibraryStoreTests: XCTestCase {
         let second = try await store.createFolder(named: "Work", in: "")
         XCTAssertEqual(second.name, "Work 2")
     }
+
+    func testCreateFolderRejectsInvalidNames() async throws {
+        for bad in ["   ", ".", "..", " .. "] {
+            do {
+                _ = try await store.createFolder(named: bad, in: "")
+                XCTFail("expected invalidName for \(bad)")
+            } catch let error as LibraryError {
+                guard case .invalidName = error else {
+                    return XCTFail("wrong error \(error) for \(bad)")
+                }
+            }
+        }
+    }
+
+    func testCreateNotebookInMissingFolderThrows() async throws {
+        do {
+            _ = try await store.createNotebook(titled: "N", in: "DoesNotExist",
+                                               paper: Self.defaultPaper, cover: "red")
+            XCTFail("expected folderNotFound")
+        } catch let error as LibraryError {
+            guard case .folderNotFound = error else { return XCTFail("wrong error \(error)") }
+        }
+    }
+
+    func testNestedFolderCreate() async throws {
+        _ = try await store.createFolder(named: "University", in: "")
+        let nested = try await store.createFolder(named: "Calc", in: "University")
+        XCTAssertEqual(nested.path, "University/Calc")
+        let children = try await store.folders(in: "University")
+        XCTAssertEqual(children.map(\.path), ["University/Calc"])
+    }
 }
