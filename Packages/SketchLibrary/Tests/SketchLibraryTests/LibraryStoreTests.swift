@@ -350,6 +350,47 @@ final class LibraryStoreTests: XCTestCase {
         let favs = try await store.favorites()
         XCTAssertEqual(favs.notebooks.map(\.id), [nb.id])
     }
+
+    func testMarkOpenedDrivesRecentsAndSurvivesRebuild() async throws {
+        let a = try await store.createNotebook(titled: "A", in: "",
+                                               paper: Self.defaultPaper, cover: "red")
+        let b = try await store.createNotebook(titled: "B", in: "",
+                                               paper: Self.defaultPaper, cover: "red")
+        try await store.markOpened(id: a.id, now: Date(timeIntervalSinceNow: -60))
+        try await store.markOpened(id: b.id, now: Date())
+        let recents = try await store.recents(limit: 10)
+        XCTAssertEqual(recents.map(\.title), ["B", "A"])
+
+        // lastOpenedAt lives in the manifest, so it survives a rebuild (spec §3)
+        try await store.rebuildIndex()
+        let afterRebuild = try await store.recents(limit: 10)
+        XCTAssertEqual(afterRebuild.map(\.title), ["B", "A"])
+    }
+
+    func testSearchMatchesTitlesAndTags() async throws {
+        _ = try await store.createFolder(named: "University", in: "")
+        let nb = try await store.createNotebook(titled: "Calculus Notes", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        try await store.setTags(id: nb.id, tags: ["exam"])
+        _ = try await store.createNotebook(titled: "Shopping", in: "",
+                                           paper: Self.defaultPaper, cover: "red")
+
+        let byTitle = try await store.search("calc")
+        XCTAssertEqual(byTitle.notebooks.map(\.title), ["Calculus Notes"])
+        let byTag = try await store.search("exam")
+        XCTAssertEqual(byTag.notebooks.map(\.title), ["Calculus Notes"])
+        let folderHit = try await store.search("univ")
+        XCTAssertEqual(folderHit.folders.map(\.name), ["University"])
+        let miss = try await store.search("zzz")
+        XCTAssertEqual(miss.notebooks, [])
+    }
+
+    func testOpenNotebookReturnsManifest() async throws {
+        let nb = try await store.createNotebook(titled: "N", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        let opened = try await store.openNotebook(id: nb.id)
+        XCTAssertEqual(opened.manifest.id, nb.id)
+    }
 }
 
 @MainActor
