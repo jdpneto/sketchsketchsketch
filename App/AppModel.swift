@@ -19,25 +19,58 @@ enum SidebarItem: Hashable {
 @Observable
 final class AppModel {
     let store: LibraryStore
+    private(set) var indexStorageFellBack = false
 
     var selection: SidebarItem? = .folder("")
     var rootFolders: [FolderInfo] = []
     var allTags: [String] = []
     var damaged: [DamagedPackage] = []
 
+    private var started = false
+
     init() {
         let appSupport = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let root = appSupport.appendingPathComponent("SketchSketchSketch", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let container = try! ModelContainer(
-            for: NotebookRecord.self, FolderRecord.self,
-            configurations: ModelConfiguration(url: root.appendingPathComponent("index.sqlite")))
+        let indexURL = root.appendingPathComponent("index.sqlite")
+        let schema = Schema([NotebookRecord.self, FolderRecord.self])
+
+        func diskContainer() throws -> ModelContainer {
+            try ModelContainer(for: schema, configurations: ModelConfiguration(url: indexURL))
+        }
+
+        var container: ModelContainer
+        do {
+            container = try diskContainer()
+        } catch {
+            // The index is a rebuildable cache; the .sketchbook packages are truth.
+            // Drop the corrupt store and start fresh rather than refusing to launch.
+            let fm = FileManager.default
+            for suffix in ["", "-wal", "-shm"] {
+                try? fm.removeItem(at: root.appendingPathComponent("index.sqlite\(suffix)"))
+            }
+            do {
+                container = try diskContainer()
+            } catch {
+                container = try! ModelContainer(
+                    for: schema, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+                indexStorageFellBack = true
+            }
+        }
         store = LibraryStore(rootURL: root, modelContainer: container)
     }
 
     func start() async {
+        guard !started else { return }
+        started = true
         try? await store.bootstrap()
+        await refreshSidebar()
+        damaged = await store.damagedPackages()
+    }
+
+    func rebuildIndex() async {
+        try? await store.rebuildIndex()
         await refreshSidebar()
         damaged = await store.damagedPackages()
     }
