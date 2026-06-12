@@ -92,4 +92,71 @@ final class LibraryStoreTests: XCTestCase {
         let children = try await store.folders(in: "University")
         XCTAssertEqual(children.map(\.path), ["University/Calc"])
     }
+
+    func testRenameNotebookOnlyTouchesManifest() async throws {
+        let nb = try await store.createNotebook(titled: "Old", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        try await store.renameNotebook(id: nb.id, to: "New")
+        let pkgURL = root.appendingPathComponent("Library/\(nb.id.uuidString).sketchbook")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pkgURL.path)) // dir name unchanged
+        XCTAssertEqual(try SketchbookPackage.open(at: pkgURL).manifest.title, "New")
+        let listed = try await store.notebooks(in: "")
+        XCTAssertEqual(listed.first?.title, "New")
+    }
+
+    func testRenameFolderRewritesDescendantPaths() async throws {
+        _ = try await store.createFolder(named: "Uni", in: "")
+        _ = try await store.createFolder(named: "Calc", in: "Uni")
+        let nb = try await store.createNotebook(titled: "N", in: "Uni/Calc",
+                                                paper: Self.defaultPaper, cover: "red")
+        let newPath = try await store.renameFolder(path: "Uni", to: "University")
+        XCTAssertEqual(newPath, "University")
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: root.appendingPathComponent("Library/University/Calc").path))
+        let moved = try await store.notebooks(in: "University/Calc")
+        XCTAssertEqual(moved.map(\.id), [nb.id])
+        let subfolders = try await store.folders(in: "University")
+        XCTAssertEqual(subfolders.map(\.path), ["University/Calc"])
+    }
+
+    func testMoveNotebook() async throws {
+        _ = try await store.createFolder(named: "A", in: "")
+        _ = try await store.createFolder(named: "B", in: "")
+        let nb = try await store.createNotebook(titled: "N", in: "A",
+                                                paper: Self.defaultPaper, cover: "red")
+        try await store.moveNotebook(id: nb.id, toFolder: "B")
+        let inA = try await store.notebooks(in: "A")
+        let inB = try await store.notebooks(in: "B")
+        XCTAssertEqual(inA, [])
+        XCTAssertEqual(inB.map(\.id), [nb.id])
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: root.appendingPathComponent("Library/B/\(nb.id.uuidString).sketchbook").path))
+    }
+
+    func testMoveFolderRejectsOwnSubtree() async throws {
+        _ = try await store.createFolder(named: "A", in: "")
+        _ = try await store.createFolder(named: "Sub", in: "A")
+        await XCTAssertThrowsErrorAsync(try await self.store.moveFolder(path: "A", toFolder: "A/Sub"))
+    }
+
+    func testDuplicateNotebookGetsNewIdentity() async throws {
+        let nb = try await store.createNotebook(titled: "N", in: "",
+                                                paper: Self.defaultPaper, cover: "red")
+        let copy = try await store.duplicateNotebook(id: nb.id)
+        XCTAssertNotEqual(copy.id, nb.id)
+        XCTAssertEqual(copy.title, "N copy")
+        let all = try await store.notebooks(in: "")
+        XCTAssertEqual(all.count, 2)
+        let copyURL = root.appendingPathComponent("Library/\(copy.id.uuidString).sketchbook")
+        XCTAssertEqual(try SketchbookPackage.open(at: copyURL).manifest.id, copy.id)
+    }
+}
+
+@MainActor
+func XCTAssertThrowsErrorAsync(_ expression: @autoclosure () async throws -> some Any,
+                               file: StaticString = #filePath, line: UInt = #line) async {
+    do {
+        _ = try await expression()
+        XCTFail("expected error", file: file, line: line)
+    } catch {}
 }
