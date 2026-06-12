@@ -79,8 +79,10 @@ struct FolderContentView: View {
         .alert("New Folder", isPresented: $showNewFolder) {
             TextField("Name", text: $newFolderName)
             Button("Create") {
+                let name = newFolderName.trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { return }
                 Task {
-                    _ = try? await model.store.createFolder(named: newFolderName, in: folderPath)
+                    _ = try? await model.store.createFolder(named: name, in: folderPath)
                     newFolderName = ""
                     await reload()
                     await model.refreshSidebar()
