@@ -53,7 +53,7 @@ extension LibraryStore {
     /// copied into the package's assets/ and referenced relatively.
     public func createNotebook(titled title: String, in folderPath: String, paper: PaperSpec,
                                cover: String, customTemplate templateID: UUID?) throws -> NotebookInfo {
-        var nb = try createNotebook(titled: title, in: folderPath, paper: paper, cover: cover)
+        let nb = try createNotebook(titled: title, in: folderPath, paper: paper, cover: cover)
         guard let templateID,
               let template = try templates().first(where: { $0.id == templateID }) else { return nb }
         let pkgURL = packageURL(id: nb.id, folderPath: folderPath)
@@ -64,7 +64,6 @@ extension LibraryStore {
         pkg.manifest.paper.template = .custom
         pkg.manifest.paper.customRef = "assets/\(assetName)"
         try pkg.writeManifest(touch: false)
-        nb.title = pkg.manifest.title
         return nb
     }
 }
