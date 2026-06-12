@@ -35,8 +35,3 @@ struct LibraryView: View {
         }
     }
 }
-
-// TEMPORARY STUB — Task 16 replaces TrashView.
-struct TrashView: View {
-    var body: some View { Text("Trash") }
-}
