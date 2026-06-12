@@ -32,5 +32,9 @@ final class PaperGeometryTests: XCTestCase {
 
     func testBlankHasNoLines() {
         XCTAssertTrue(PaperGeometry.ruledLineYs(in: .zero).isEmpty)
+        let (xs, ys) = PaperGeometry.gridLines(in: .zero)
+        XCTAssertTrue(xs.isEmpty)
+        XCTAssertTrue(ys.isEmpty)
+        XCTAssertTrue(PaperGeometry.dotPositions(in: .zero).isEmpty)
     }
 }
