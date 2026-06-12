@@ -17,6 +17,7 @@ struct NewNotebookSheet: View {
     @State private var customTemplates: [TemplateInfo] = []
     @State private var selectedCustom: TemplateInfo?
     @State private var showImporter = false
+    @State private var creationFailed = false
 
     var body: some View {
         NavigationStack {
@@ -100,14 +101,24 @@ struct NewNotebookSheet: View {
                 }
             }
             .task { customTemplates = (try? await model.store.templates()) ?? [] }
+            .alert("Couldn't create notebook", isPresented: $creationFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Something went wrong while creating the notebook. Please try again.")
+            }
         }
     }
 
     func create() async {
         let paper = PaperSpec(template: template, size: size, orientation: orientation)
-        _ = try? await model.store.createNotebook(titled: title, in: folderPath, paper: paper,
-                                                  cover: cover, customTemplate: selectedCustom?.id)
-        await onCreate()
-        dismiss()
+        do {
+            _ = try await model.store.createNotebook(titled: title, in: folderPath, paper: paper,
+                                                     cover: cover,
+                                                     customTemplate: template == .custom ? selectedCustom?.id : nil)
+            await onCreate()
+            dismiss()
+        } catch {
+            creationFailed = true
+        }
     }
 }
