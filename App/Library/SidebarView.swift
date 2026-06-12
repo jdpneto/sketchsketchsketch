@@ -32,10 +32,7 @@ struct SidebarView: View {
             // Last-resort recovery action (spec §6)
             ToolbarItem(placement: .secondaryAction) {
                 Button("Rebuild Library Index", systemImage: "arrow.clockwise") {
-                    Task {
-                        try? await model.store.rebuildIndex()
-                        await model.refreshSidebar()
-                    }
+                    Task { await model.rebuildIndex() }
                 }
             }
         }

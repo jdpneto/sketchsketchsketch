@@ -25,8 +25,11 @@ struct LibraryView: View {
         }
         .task { await model.start() }
         .alert("Some notebooks need repair",
-               isPresented: .constant(!model.damaged.isEmpty)) {
-            Button("OK") { model.damaged = [] }
+               isPresented: Binding(
+                   get: { !model.damaged.isEmpty },
+                   set: { if !$0 { model.damaged = [] } }
+               )) {
+            Button("OK", role: .cancel) {}
         } message: {
             Text("\(model.damaged.count) notebook(s) could not be read. They remain on disk untouched.")
         }
