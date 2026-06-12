@@ -36,14 +36,7 @@ struct LibraryView: View {
     }
 }
 
-// TEMPORARY STUBS — Task 14 replaces FolderContentView; Task 16 replaces TrashView.
-struct FolderContentView: View {
-    enum Mode: Equatable { case folder, recents, favorites, tag(String) }
-    var folderPath: String = ""
-    var mode: Mode = .folder
-    var body: some View { Text("Content: \(folderPath)") }
-}
-
+// TEMPORARY STUB — Task 16 replaces TrashView.
 struct TrashView: View {
     var body: some View { Text("Trash") }
 }
