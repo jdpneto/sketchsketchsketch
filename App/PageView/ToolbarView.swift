@@ -35,7 +35,10 @@ struct ToolbarView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(.bar)
-        .accessibilityIdentifier("notebookToolbar")
+        // NOTE: do not set an `.accessibilityIdentifier` on this container — SwiftUI
+        // propagates a container identifier down to every child, masking the
+        // per-control identifiers (tool-fountain, undoButton, …) that the UI tests
+        // and VoiceOver navigation rely on.
         .onChange(of: showColorPalette) { _, show in
             if show {
                 settingsPopover = tools.settings.selected   // open the active tool's color/settings popover
