@@ -47,6 +47,11 @@ public struct ShapeFitter: Sendable {
             return ellipse
         }
 
+        if closed, let (triangle, residual) = triangleCandidate(points),
+           residual <= options.shapeResidualTolerance * diagonal {
+            return triangle
+        }
+
         if let (line, residual) = lineCandidate(points), residual <= options.lineResidualTolerance {
             return line
         }
@@ -153,5 +158,56 @@ public struct ShapeFitter: Sendable {
             sum += abs(hypot(nx, ny) - 1)   // 0 on the boundary
         }
         return sum / CGFloat(points.count) * ((rx + ry) / 2)
+    }
+
+    // MARK: - Triangle
+
+    /// Triangle through the three dominant corners (ordered along the stroke),
+    /// paired with the average point-to-nearest-edge residual.
+    func triangleCandidate(_ points: [CGPoint]) -> (FittedShape, CGFloat)? {
+        let corners = StrokeGeometry.dominantCorners(points, maxCorners: 6)
+        guard corners.count == 3 else { return nil }
+        let ordered = Self.orderAlongStroke(corners, points: points)
+        let residual = points
+            .map { Self.distanceToPolygonEdges($0, ordered) }
+            .reduce(0, +) / CGFloat(points.count)
+        return (.triangle(ordered), residual)
+    }
+
+    /// Re-orders vertices by their first appearance along the stroke so the
+    /// resulting polygon winds the same way the user drew it.
+    static func orderAlongStroke(_ vertices: [CGPoint], points: [CGPoint]) -> [CGPoint] {
+        func firstIndex(of v: CGPoint) -> Int {
+            var bestIndex = 0
+            var bestDistance = CGFloat.greatestFiniteMagnitude
+            for (i, p) in points.enumerated() {
+                let d = hypot(p.x - v.x, p.y - v.y)
+                if d < bestDistance { bestDistance = d; bestIndex = i }
+            }
+            return bestIndex
+        }
+        return vertices.sorted { firstIndex(of: $0) < firstIndex(of: $1) }
+    }
+
+    /// Distance from a point to the nearest edge of a closed polygon.
+    static func distanceToPolygonEdges(_ p: CGPoint, _ verts: [CGPoint]) -> CGFloat {
+        guard verts.count >= 2 else { return .greatestFiniteMagnitude }
+        var best = CGFloat.greatestFiniteMagnitude
+        for i in 0..<verts.count {
+            let a = verts[i], b = verts[(i + 1) % verts.count]
+            best = min(best, distanceToSegment(p, a, b))
+        }
+        return best
+    }
+
+    /// Distance from a point to a finite segment a-b (clamped to the segment).
+    static func distanceToSegment(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let lenSq = dx * dx + dy * dy
+        if lenSq == 0 { return hypot(p.x - a.x, p.y - a.y) }
+        var t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq
+        t = max(0, min(1, t))
+        let proj = CGPoint(x: a.x + t * dx, y: a.y + t * dy)
+        return hypot(p.x - proj.x, p.y - proj.y)
     }
 }
