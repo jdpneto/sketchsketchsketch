@@ -32,7 +32,7 @@ enum PagePaperMenu {
         case .ruled: return "Ruled"
         case .grid: return "Grid"
         case .dotted: return "Dotted"
-        case .custom: return "Custom"
+        default: return ""
         }
     }
 }
