@@ -103,16 +103,25 @@ Mark each item ✅/⚠️/❌ and jot notes.
 
 ## H. Shape snapping (P2-10)
 
-> Trigger: draw a shape, then **hold the Pencil still at the end (don't lift/redraw)
-> for ~½ second** — it snaps to a clean shape.
+> **Off by default.** First enable it: tap the **scribble** toggle at the far right
+> of the toolbar (it highlights blue when on).
+>
+> Trigger: draw a shape, then — **without lifting** — **hold the Pencil still for
+> ~½ second**. You'll feel a light tap (haptic) when the snap arms; lift and it
+> snaps to a clean shape. A quick draw-and-lift (no hold) stays freehand, so it
+> never snaps when you don't mean it to.
 
+- [ ] **Enable** — Toggle shape snapping on (scribble icon → blue).
 - [ ] **Line** — Draw a rough straight line, hold → snaps to a straight line.
-- [ ] **Rectangle** — Draw a rough box (closed) → snaps to a clean rectangle.
-- [ ] **Ellipse/Circle** — Draw a rough circle → snaps to an ellipse.
-- [ ] **Triangle** — Draw a rough triangle → snaps to a triangle.
-- [ ] **Arrow** — Draw a line with a little arrowhead → snaps to an arrow.
-- [ ] **No false snaps** — Write normal handwriting and pause — it should **not**
-  snap letters into shapes (the recognizer is intentionally conservative).
+- [ ] **Rectangle/Square** — Draw a rough box (closed), hold → snaps to a clean
+  rectangle with **sharp corners** (no teardrop/"drop" blob).
+- [ ] **Ellipse/Circle** — Draw a rough circle, hold → snaps to an ellipse.
+- [ ] **Triangle** — Draw a rough triangle, hold → snaps to a triangle.
+- [ ] **Arrow** — Draw a line with a little arrowhead, hold → snaps to a clean arrow.
+- [ ] **No false snaps** — With snapping ON, write normal handwriting and lift
+  *without* holding — it should **not** snap. Only a deliberate end-hold snaps.
+- [ ] **Off means off** — Toggle snapping off → holding at a stroke's end does
+  nothing.
 - [ ] Snapped shapes keep the pen's color & thickness.
 
 ## I. Scribble (P2-11)
@@ -171,9 +180,9 @@ These were flagged during review — worth poking at and telling me what you thi
 1. **Pencil "switch to previous tool" desync** — If you select the eraser via the
    **toolbar** (not the Pencil gesture), then double-tap/squeeze for "switch to
    previous," it may return to a stale pen. Gesture-driven switching is consistent.
-2. **Shape-snap is a *dwell-after-lift* heuristic** (~0.5 s of stillness after the
-   stroke ends), not a true "hold before lifting." Tell me if the timing feels off
-   or it snaps when you didn't want it to.
+2. **Shape-snap is now a true hold-before-lifting** gesture (pause the Pencil for
+   ~0.5 s *while still down*; a light haptic confirms). Tell me if the dwell time
+   feels too long/short, or if a recognized shape comes out wrong.
 3. **Custom paper (imported image/PDF template)** — if you imported a custom paper
    in Phase 1, confirm it renders behind ink; it's re-decoded per page (may be a
    touch slower on custom-paper notebooks).

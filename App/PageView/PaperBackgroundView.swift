@@ -84,6 +84,17 @@ final class PaperBackgroundView: UIView {
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let pageSize = paper.renderSize
+        let viewSize = bounds.size
+        guard pageSize.width > 0, pageSize.height > 0,
+              viewSize.width > 0, viewSize.height > 0 else { return }
+
+        // The view is laid out at the cell's *display* size (the paper scaled to fit
+        // the viewport), but the paper fill and every template path below are authored
+        // in native page points. Scale the context so native-coordinate drawing fills
+        // the whole view. Without this the paper paints only the native-sized top-left
+        // corner and the opaque view shows black everywhere else (the L-shaped void).
+        ctx.scaleBy(x: viewSize.width / pageSize.width,
+                    y: viewSize.height / pageSize.height)
 
         paperColor.setFill()
         ctx.fill(CGRect(origin: .zero, size: pageSize))

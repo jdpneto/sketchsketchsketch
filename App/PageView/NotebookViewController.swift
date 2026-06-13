@@ -23,6 +23,10 @@ final class NotebookViewController: UIViewController {
 
     /// Hold-to-snap shape assistance shared across every live page (P2-10).
     private let shapeSnap = ShapeSnapController()
+    /// The live page whose just-paused stroke is armed to snap when it lifts (P2-10).
+    private weak var snapArmedPage: PageCanvasView?
+    /// Light haptic confirming a hold has armed a shape snap.
+    private let snapFeedback = UIImpactFeedbackGenerator(style: .light)
 
     /// Apple Pencil double-tap / squeeze bridge (P2-06).
     private let pencilInteraction = PencilInteractionController()
@@ -314,11 +318,26 @@ final class NotebookViewController: UIViewController {
         pageCanvas.apply(tool: tools.currentTool)
         pageCanvas.setDrawingPolicy(pencilOnly ? .pencilOnly : .anyInput)
         pageCanvas.setSharedUndoManager(notebookUndoManager)
-        // Hold-to-snap: feed each finished stroke to the shape snapper (P2-10).
+        pageCanvas.setHoldToSnapEnabled(shapeSnap.isEnabled)
+        // Hold-to-snap (P2-10): a new stroke disarms any pending snap; pausing the
+        // pencil arms one (with a light haptic); lifting applies it to that stroke.
+        // Arming on a deliberate hold — not on every stroke end — is what stops the
+        // assist from firing on incidental pauses.
+        pageCanvas.onStrokeBegan = { [weak self] in
+            self?.snapArmedPage = nil
+        }
+        pageCanvas.onHoldDetected = { [weak self, weak pageCanvas] in
+            guard let self, let pageCanvas, self.shapeSnap.isEnabled else { return }
+            self.snapArmedPage = pageCanvas
+            self.snapFeedback.impactOccurred()
+        }
         pageCanvas.onStrokeEnded = { [weak self, weak pageCanvas] in
             guard let self, let pageCanvas else { return }
-            self.shapeSnap.handleStrokeEnded(on: pageCanvas.canvas,
-                                             undoManager: self.notebookUndoManager)
+            if self.snapArmedPage === pageCanvas {
+                self.shapeSnap.snapLastStroke(on: pageCanvas.canvas,
+                                              undoManager: self.notebookUndoManager)
+            }
+            self.snapArmedPage = nil
         }
         // Page-scoped zoom coordination (P2-08): while this page is magnified,
         // disable the outer collection's vertical scrolling so the canvas's own
@@ -358,6 +377,11 @@ final class NotebookViewController: UIViewController {
         }
         view.onDrawingChanged = nil
         view.onZoomChanged = nil
+        view.onStrokeBegan = nil
+        view.onHoldDetected = nil
+        view.onStrokeEnded = nil
+        view.setHoldToSnapEnabled(false)
+        if snapArmedPage === view { snapArmedPage = nil }
         if view.canvas.zoomScale != 1 {
             view.canvas.setZoomScale(1, animated: false)
         }
@@ -715,6 +739,11 @@ extension NotebookViewController {
             // `canvasViewDrawingDidChange` -> `onDrawingChanged` -> autosave.
             view.onDrawingChanged = nil
             view.onZoomChanged = nil
+            view.onStrokeBegan = nil
+            view.onHoldDetected = nil
+            view.onStrokeEnded = nil
+            view.setHoldToSnapEnabled(false)
+            if snapArmedPage === view { snapArmedPage = nil }
             liveByPage[pageID] = nil
         }
         previewCache.invalidate(pageID)
@@ -825,9 +854,16 @@ extension NotebookViewController {
         }
     }
 
-    /// Turns hold-to-snap shape assistance on/off (P2-10). Off by default.
+    /// Turns hold-to-snap shape assistance on/off (P2-10). Off by default. Toggles
+    /// the per-page hold detector on every live canvas so an idle recognizer never
+    /// runs when the assist is off, and clears any armed snap.
     func setShapeSnapEnabled(_ enabled: Bool) {
         shapeSnap.isEnabled = enabled
+        if !enabled { snapArmedPage = nil }
+        for page in liveByPage.values {
+            page.setHoldToSnapEnabled(enabled)
+        }
+        if enabled { snapFeedback.prepare() }
     }
 }
 

@@ -23,7 +23,8 @@ struct NotebookView: View {
         Group {
             if let vc, let tools {
                 NotebookHostView(controller: vc)
-                    .ignoresSafeArea()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea(edges: .bottom)
                     .safeAreaInset(edge: .top) {
                         ToolbarView(tools: tools, canUndo: canUndo, canRedo: canRedo,
                                     onUndo: { vc.performUndo() }, onRedo: { vc.performRedo() },
