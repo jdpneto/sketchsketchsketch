@@ -3,6 +3,7 @@ import PencilKit
 import PDFKit
 import Combine
 import SketchbookFormat
+import SketchCanvas
 import SketchLibrary
 
 /// Virtualized vertical notebook: one collection-view row per page. Visible pages
@@ -22,6 +23,9 @@ final class NotebookViewController: UIViewController {
 
     /// Hold-to-snap shape assistance shared across every live page (P2-10).
     private let shapeSnap = ShapeSnapController()
+
+    /// Apple Pencil double-tap / squeeze bridge (P2-06).
+    private let pencilInteraction = PencilInteractionController()
 
     private let previewCache = PagePreviewCache()
 
@@ -157,6 +161,15 @@ final class NotebookViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(undoStateDidChange),
             name: .NSUndoManagerDidRedoChange, object: notebookUndoManager)
+
+        // Apple Pencil double-tap / squeeze → tool actions (P2-06).
+        pencilInteraction.onDoubleTap = { [weak self] action in
+            self?.applyPencilAction(action)
+        }
+        pencilInteraction.onSqueeze = { [weak self] action in
+            self?.applyPencilAction(action)
+        }
+        pencilInteraction.install(on: view)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -188,6 +201,9 @@ final class NotebookViewController: UIViewController {
     }
 
     var onUndoStateChanged: ((Bool, Bool) -> Void)?
+
+    /// Set by `NotebookView` to surface the toolbar's color palette/popover (P2-06).
+    var onShowColorPalette: (() -> Void)?
 
     // `canBecomeFirstResponder` is already overridden to `true` in Task 22 (needed
     // for key commands + the 3-finger gestures).
@@ -406,6 +422,53 @@ final class NotebookViewController: UIViewController {
         for cell in collectionView.visibleCells {
             (cell as? PageCell)?.liveView?.apply(tool: tool)
         }
+    }
+
+    // MARK: - Apple Pencil system actions (P2-06)
+
+    /// Remembers the pen selected before switching to the eraser, so the system
+    /// "switch to previous tool" action can return to it.
+    private var previousPenSelection: ToolSelection?
+
+    private func applyPencilAction(_ action: UIPencilPreferredAction) {
+        switch action {
+        case .switchEraser:
+            if case .pen = tools.settings.selected {
+                previousPenSelection = tools.settings.selected
+            }
+            tools.select(.eraser)
+        case .switchPrevious:
+            if case .eraser = tools.settings.selected,
+               let previous = previousPenSelection {
+                tools.select(previous)
+            } else if case .pen = tools.settings.selected {
+                // No eraser active: toggle to eraser and remember the pen.
+                previousPenSelection = tools.settings.selected
+                tools.select(.eraser)
+            }
+        case .showColorPalette, .showContextualPalette:
+            onShowColorPalette?()
+        case .showInkAttributes:
+            // No in-app ink-attributes panel; treat as no-op.
+            break
+        case .runSystemShortcut:
+            // System-level shortcut; the OS handles it; no app action.
+            break
+        case .ignore:
+            break
+        @unknown default:
+            break
+        }
+        applyCurrentToolToVisibleCanvases()
+    }
+
+    /// Apple Pencil Pro barrel-roll angle for `touch`, or `nil` if unsupported.
+    /// `rollAngle` is `0` on hardware without the sensor — feature-detect by
+    /// checking the touch type and a non-zero reading before using it.
+    func barrelRollAngle(for touch: UITouch) -> CGFloat? {
+        guard touch.type == .pencil else { return nil }
+        let angle = touch.rollAngle
+        return angle == 0 ? nil : angle
     }
 }
 
