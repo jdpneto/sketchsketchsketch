@@ -34,6 +34,43 @@ final class NotebookViewController: UIViewController {
     /// Horizontal inset so the page sits centered with margins like the placeholder.
     private let pageMargin: CGFloat = 24
 
+    /// "Page n of N" pill, bottom-trailing.
+    private let pageIndicatorLabel: UILabel = {
+        let label = UILabel()
+        label.font = .preferredFont(forTextStyle: .footnote)   // Dynamic Type (X-07)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .secondaryLabel
+        label.textAlignment = .center
+        label.backgroundColor = .secondarySystemBackground
+        label.layer.cornerRadius = 12
+        label.layer.masksToBounds = true
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.isAccessibilityElement = true
+        return label
+    }()
+
+    /// Horizontal thumbnail strip (collapsible) for fast navigation (P2-07).
+    private lazy var navigator: UICollectionView = {
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .horizontal
+        layout.minimumLineSpacing = 8
+        layout.sectionInset = UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        layout.itemSize = CGSize(width: 54, height: 72)
+        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        cv.backgroundColor = .secondarySystemBackground
+        cv.showsHorizontalScrollIndicator = false
+        cv.register(PageCell.self, forCellWithReuseIdentifier: PageCell.reuseID)
+        cv.translatesAutoresizingMaskIntoConstraints = false
+        cv.isHidden = true
+        cv.accessibilityIdentifier = "pageNavigator"
+        return cv
+    }()
+
+    /// Whether infinite-next-page auto-append is on (default on, spec §3).
+    var infiniteNextPageEnabled = true
+    /// Guards against re-appending while one auto-append is already in flight.
+    private var isAutoAppending = false
+
     private(set) lazy var collectionView: UICollectionView = {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .vertical
@@ -69,6 +106,24 @@ final class NotebookViewController: UIViewController {
             collectionView.topAnchor.constraint(equalTo: view.topAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+
+        navigator.dataSource = self
+        navigator.delegate = self
+        view.addSubview(navigator)
+        view.addSubview(pageIndicatorLabel)
+        NSLayoutConstraint.activate([
+            navigator.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            navigator.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            navigator.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            navigator.heightAnchor.constraint(equalToConstant: 88),
+            pageIndicatorLabel.trailingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            pageIndicatorLabel.bottomAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            pageIndicatorLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
+            pageIndicatorLabel.heightAnchor.constraint(equalToConstant: 28),
+        ])
+        updatePageIndicator()
 
         // When the active tool changes (pen/eraser/color/width), push it to every
         // on-screen live canvas so the next stroke uses it immediately (P2-02/03/04).
@@ -161,6 +216,24 @@ final class NotebookViewController: UIViewController {
     private func handleDrawingChanged(pageID: UUID, data: Data) {
         document.setDrawingData(data, for: pageID)
         previewCache.invalidate(pageID)
+        maybeAutoAppendPage(after: pageID, data: data)
+    }
+
+    /// If `pageID` is the last page and ink reaches near its bottom, append a fresh
+    /// blank page (spec §3, default on). A user-driven structural change, but it is
+    /// undoable like any add (it registers undo through `insertPage`).
+    private func maybeAutoAppendPage(after pageID: UUID, data: Data) {
+        guard infiniteNextPageEnabled, !isAutoAppending else { return }
+        guard document.manifest.pages.last?.id == pageID else { return }
+        guard !data.isEmpty, let drawing = try? PKDrawing(data: data),
+              !drawing.bounds.isEmpty else { return }
+        let pageHeight = document.paperSpec(forPageAt: document.manifest.pages.count - 1)
+            .renderSize.height
+        let bottomThreshold = pageHeight * 0.9   // within bottom 10%
+        guard drawing.bounds.maxY >= bottomThreshold else { return }
+        isAutoAppending = true
+        insertPage(at: nil)   // append + undo registration
+        isAutoAppending = false
     }
 
     /// Saves a live page if its in-memory drawing differs from the document's last
@@ -239,9 +312,21 @@ extension NotebookViewController: UICollectionViewDataSource {
             withReuseIdentifier: PageCell.reuseID, for: indexPath) as! PageCell
         let index = indexPath.item
         let pageID = document.manifest.pages[index].id
+        let paper = document.paperSpec(forPageAt: index)
 
-        // Visible -> live; off-screen -> preview. UIKit calls cellForItemAt only
-        // for (near-)visible cells, so mount live here and demote in didEndDisplaying.
+        if collectionView === navigator {
+            // Thumbnails are always raster previews (never live canvases).
+            cell.showPreview(previewImage(for: pageID), paper: paper, customImage: customImage(for: paper))
+            cell.contentView.layer.borderWidth = (index == visiblePageIndex) ? 2 : 0.5
+            cell.contentView.layer.borderColor = (index == visiblePageIndex)
+                ? UIColor.tintColor.cgColor : UIColor.separator.cgColor
+            cell.isAccessibilityElement = true
+            cell.accessibilityLabel = "Go to page \(index + 1)"
+            return cell
+        }
+
+        // Main collection: live page. UIKit calls cellForItemAt only for
+        // (near-)visible cells, so mount live here and demote in didEndDisplaying.
         let live = liveView(for: pageID, at: index)
         cell.onFlush = { [weak self] pageID, data in
             self?.handleDrawingChanged(pageID: pageID, data: data)
@@ -256,12 +341,14 @@ extension NotebookViewController: UICollectionViewDataSource {
 extension NotebookViewController: UICollectionViewDelegateFlowLayout {
     func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
-        cellSize(forItemAt: indexPath.item)
+        if collectionView === navigator { return CGSize(width: 54, height: 72) }
+        return cellSize(forItemAt: indexPath.item)
     }
 
     func collectionView(_ collectionView: UICollectionView,
                         didEndDisplaying cell: UICollectionViewCell,
                         forItemAt indexPath: IndexPath) {
+        guard collectionView === self.collectionView else { return }
         guard indexPath.item < document.manifest.pages.count else { return }
         let pageID = document.manifest.pages[indexPath.item].id
         releaseLiveView(for: pageID)
@@ -269,6 +356,13 @@ extension NotebookViewController: UICollectionViewDelegateFlowLayout {
             let paper = document.paperSpec(forPageAt: indexPath.item)
             pageCell.showPreview(previewImage(for: pageID), paper: paper, customImage: customImage(for: paper))
         }
+    }
+
+    func collectionView(_ collectionView: UICollectionView,
+                        didSelectItemAt indexPath: IndexPath) {
+        guard collectionView === navigator else { return }
+        navigator.deselectItem(at: indexPath, animated: false)
+        scrollToPage(indexPath.item)
     }
 }
 
@@ -282,6 +376,117 @@ extension NotebookViewController {
     func recomputeOuterScrollEnabled() {
         let anyZoomed = liveByPage.values.contains { $0.canvas.zoomScale > 1.0001 }
         collectionView.isScrollEnabled = !anyZoomed
+    }
+}
+
+// MARK: - Navigator, page indicator, page ops (P2-07)
+
+extension NotebookViewController {
+    /// Toggles the thumbnail strip (wired to a toolbar/menu action by NotebookView).
+    func toggleNavigator() {
+        navigator.isHidden.toggle()
+        if !navigator.isHidden { navigator.reloadData() }
+    }
+
+    func updatePageIndicator() {
+        let total = document.manifest.pages.count
+        let current = min(visiblePageIndex + 1, total)
+        pageIndicatorLabel.text = "  Page \(current) of \(total)  "
+        pageIndicatorLabel.accessibilityLabel = "Page \(current) of \(total)"
+    }
+
+    /// Scrolls the main collection to a page and updates the indicator.
+    func scrollToPage(_ index: Int, animated: Bool = true) {
+        guard index >= 0, index < document.manifest.pages.count else { return }
+        let shouldAnimate = animated && !UIAccessibility.isReduceMotionEnabled
+        collectionView.scrollToItem(at: IndexPath(item: index, section: 0),
+                                    at: .top, animated: shouldAnimate)
+        updatePageIndicator()
+    }
+}
+
+extension NotebookViewController {
+    /// Adds a blank page at the end, registered for undo.
+    func addPageAtEnd() {
+        insertPage(at: nil)
+    }
+
+    /// Inserts a blank page right after the currently visible page.
+    func insertPageAfterCurrent() {
+        insertPage(at: visiblePageIndex + 1)
+    }
+
+    /// Shared insert: programmatic mutation, so register undo manually (spec §7).
+    /// `index == nil` appends; otherwise inserts before `index`.
+    private func insertPage(at index: Int?) {
+        let mgr = notebookUndoManager
+        let newID = document.addPage(at: index, paperOverride: nil)
+        let insertedIndex = document.manifest.pages.firstIndex { $0.id == newID }
+            ?? (document.manifest.pages.count - 1)
+        reloadAfterPageChange(focus: insertedIndex)
+        mgr.registerUndo(withTarget: self) { vc in
+            vc.removePage(id: newID, registerRedo: true)
+        }
+        mgr.setActionName("Add Page")
+    }
+
+    /// Deletes the currently visible page (no-op if it is the only page).
+    func deleteCurrentPage() {
+        let index = visiblePageIndex
+        guard document.manifest.pages.count > 1,
+              index < document.manifest.pages.count else { return }
+        let pageID = document.manifest.pages[index].id
+        removePage(id: pageID, registerRedo: false)
+    }
+
+    /// Deletes a page by id and registers the inverse (re-create) for undo.
+    private func removePage(id pageID: UUID, registerRedo: Bool) {
+        guard let index = document.manifest.pages.firstIndex(where: { $0.id == pageID }),
+              document.manifest.pages.count > 1 else { return }
+        // Capture enough to recreate on undo: position and (currently in-memory) ink.
+        let restoreIndex = index
+        let restoredData = document.drawingData(for: pageID)
+        let mgr = notebookUndoManager
+
+        if let view = liveByPage[pageID] {
+            view.onDrawingChanged = nil
+            view.canvas.delegate = nil
+            liveByPage[pageID] = nil
+        }
+        previewCache.invalidate(pageID)
+        document.deletePage(id: pageID)
+        reloadAfterPageChange(focus: min(restoreIndex, document.manifest.pages.count - 1))
+
+        mgr.registerUndo(withTarget: self) { vc in
+            let recreatedID = vc.document.addPage(at: restoreIndex, paperOverride: nil)
+            vc.document.setDrawingData(restoredData, for: recreatedID)
+            vc.reloadAfterPageChange(focus: restoreIndex)
+            vc.notebookUndoManager.registerUndo(withTarget: vc) { vc2 in
+                vc2.removePage(id: recreatedID, registerRedo: true)
+            }
+        }
+        mgr.setActionName("Delete Page")
+    }
+
+    /// Reloads both collections after a page count change and re-centers.
+    private func reloadAfterPageChange(focus index: Int) {
+        collectionView.reloadData()
+        navigator.reloadData()
+        collectionView.layoutIfNeeded()
+        scrollToPage(max(0, min(index, document.manifest.pages.count - 1)), animated: false)
+        updatePageIndicator()
+    }
+}
+
+// MARK: - Scroll tracking
+
+extension NotebookViewController {
+    /// `scrollViewDidScroll` also fires for page-canvas zoom scrolling and the
+    /// navigator; only the main collection updates the indicator + triggers
+    /// infinite-next-page.
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === collectionView else { return }
+        updatePageIndicator()
     }
 }
 
