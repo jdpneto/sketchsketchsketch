@@ -38,7 +38,7 @@ enum TestStrokes {
                                    y: a.y + (b.y - a.y) * t + jit[(e * 8 + k + 5) % 24] * 0.5))
             }
         }
-        pts.append(verts[0])
+        pts.append(pts[0])   // close on the jittered first point (self-consistent)
         return pts
     }()
 
