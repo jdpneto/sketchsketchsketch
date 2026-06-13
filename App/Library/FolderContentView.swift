@@ -54,7 +54,7 @@ struct FolderContentView: View {
         }
         .navigationTitle(title)
         .navigationDestination(for: NotebookInfo.self) { notebook in
-            PagePlaceholderView(notebookID: notebook.id)
+            NotebookView(notebookID: notebook.id)
         }
         .searchable(text: $searchText, prompt: "Titles and tags")
         .toolbar {
