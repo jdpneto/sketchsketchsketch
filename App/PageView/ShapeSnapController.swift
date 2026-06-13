@@ -2,55 +2,39 @@ import UIKit
 import PencilKit
 import SketchCanvas
 
-/// Hold-to-snap shape assistance (P2-10). After a stroke ends, if the user
-/// dwells briefly (`holdDelay`), the just-drawn stroke is fed to `ShapeFitter`.
-/// A recognized shape replaces the freehand stroke with an idealized one in the
-/// same ink, registered as ONE undo step. Programmatic `drawing` edits don't
-/// auto-register and can corrupt the manager (FB7794075), so the swap is wrapped
-/// in a manual undo group (spec §6/§7).
+/// Hold-to-snap shape assistance (P2-10). The controller arms a snap when the
+/// user pauses the pencil (`HoldGestureRecognizer`) and calls `snapLastStroke`
+/// once that stroke commits. A recognized shape replaces the freehand stroke with
+/// an idealized, crisply re-stroked one in the same ink, registered as ONE undo
+/// step. Programmatic `drawing` edits don't auto-register and can corrupt the
+/// manager (FB7794075), so the swap is wrapped in a manual undo group (spec §6/§7).
 @MainActor
 final class ShapeSnapController {
     private let fitter: ShapeFitter
-    /// Master switch (P2-10). OFF by default: the recognizer is conservative but
-    /// still misfires on real handwriting, so it is opt-in via the toolbar control.
+    /// Master switch (P2-10). OFF by default: the assist is opt-in via the toolbar.
     var isEnabled = false
-    /// Hold this long after a stroke ends before attempting a snap.
-    var holdDelay: TimeInterval = 0.45
     /// How finely we sample the candidate stroke's path, in points.
     private let sampleSpacing: CGFloat = 2
-
-    private var pendingTimer: Timer?
 
     init(fitter: ShapeFitter = ShapeFitter()) {
         self.fitter = fitter
     }
 
-    /// Call from the page canvas's stroke-end hook. Starts (or restarts) the hold
-    /// timer; if no further stroke arrives within `holdDelay`, the last stroke is
-    /// snapped. A new stroke before the timer fires cancels the pending snap.
-    func handleStrokeEnded(on canvas: PKCanvasView, undoManager: UndoManager) {
-        pendingTimer?.invalidate()
-        pendingTimer = nil
-        guard isEnabled else { return }
-        pendingTimer = Timer.scheduledTimer(withTimeInterval: holdDelay, repeats: false) {
-            [weak self, weak canvas, weak undoManager] _ in
-            MainActor.assumeIsolated {
-                guard let self, let canvas, let undoManager else { return }
-                self.attemptSnap(on: canvas, undoManager: undoManager)
-            }
-        }
-    }
-
-    private func attemptSnap(on canvas: PKCanvasView, undoManager: UndoManager) {
-        pendingTimer = nil
+    /// Attempts to replace the canvas's most recent stroke with a recognized shape.
+    /// Returns true if a shape was recognized and snapped. Called when a stroke ends
+    /// *after* the user held the pencil to arm the snap, so the trigger is always a
+    /// deliberate pause — never an incidental one.
+    @discardableResult
+    func snapLastStroke(on canvas: PKCanvasView, undoManager: UndoManager) -> Bool {
+        guard isEnabled else { return false }
         let drawing = canvas.drawing
-        guard let last = drawing.strokes.last else { return }
+        guard let last = drawing.strokes.last else { return false }
 
         let points = sampledPoints(of: last)
-        guard let shape = fitter.fit(points: points) else { return }   // low confidence: keep freehand
+        guard let shape = fitter.fit(points: points) else { return false }   // low confidence: keep freehand
 
-        let idealized = shape.idealizedPoints()
-        guard idealized.count >= 2 else { return }
+        let idealized = shape.strokePolyline()
+        guard idealized.count >= 2 else { return false }
 
         let replacement = makeStroke(from: idealized, like: last)
         var newStrokes = drawing.strokes
@@ -58,6 +42,7 @@ final class ShapeSnapController {
         let newDrawing = PKDrawing(strokes: newStrokes)
 
         replaceDrawing(on: canvas, with: newDrawing, undoManager: undoManager)
+        return true
     }
 
     /// Samples a stroke's path into page-space `CGPoint`s (applying `stroke.transform`).

@@ -8,9 +8,9 @@ public struct ShapeFitter: Sendable {
         public var shapeResidualTolerance: CGFloat    // max avg fit error (fraction of diagonal) for rect/ellipse/triangle
         public var minPathLength: CGFloat             // ignore tiny strokes
 
-        public init(closedToleranceFraction: CGFloat = 0.18,
-                    lineResidualTolerance: CGFloat = 6,
-                    shapeResidualTolerance: CGFloat = 0.12,
+        public init(closedToleranceFraction: CGFloat = 0.22,
+                    lineResidualTolerance: CGFloat = 7,
+                    shapeResidualTolerance: CGFloat = 0.14,
                     minPathLength: CGFloat = 40) {
             self.closedToleranceFraction = closedToleranceFraction
             self.lineResidualTolerance = lineResidualTolerance
@@ -28,27 +28,15 @@ public struct ShapeFitter: Sendable {
     }
 
     /// Best-fit shape above threshold, or nil if the stroke should stay freehand.
-    /// Closed strokes try rectangle/triangle/ellipse; open strokes try arrow then
-    /// line. Arrow detection is conservative — uncertain arrows fall back to a line.
+    /// Closed strokes are classified by *residual ranking* (rectangle vs ellipse vs
+    /// triangle), not by hard corner-count gates — that is what made real hand-drawn
+    /// squares/circles/triangles fail to snap. Open strokes try arrow then line.
     public func fit(points: [CGPoint]) -> FittedShape? {
         guard points.count >= 2 else { return nil }
         guard StrokeGeometry.pathLength(points) >= options.minPathLength else { return nil }
 
-        let closed = StrokeGeometry.isClosed(points, toleranceFraction: options.closedToleranceFraction)
-        let diagonal = Self.diagonal(of: points)
-        let shapeTolerance = options.shapeResidualTolerance * diagonal
-
-        if closed {
-            if let (rect, residual) = rectangleCandidate(points), residual <= shapeTolerance {
-                return rect
-            }
-            if let (triangle, residual) = triangleCandidate(points), residual <= shapeTolerance {
-                return triangle
-            }
-            if let (ellipse, residual) = ellipseCandidate(points), residual <= shapeTolerance {
-                return ellipse
-            }
-            return nil
+        if StrokeGeometry.isClosed(points, toleranceFraction: options.closedToleranceFraction) {
+            return fitClosed(points)
         }
 
         // Open stroke: an arrow takes priority over a bare line when its head is clear.
@@ -59,6 +47,50 @@ public struct ShapeFitter: Sendable {
             return line
         }
         return nil
+    }
+
+    // MARK: - Closed-shape classification
+
+    /// Scores the three closed primitives by average point-to-outline distance,
+    /// normalized by the bounding-box diagonal, and returns the best fit under
+    /// tolerance. Ranking by residual (rather than gating on an exact corner count)
+    /// is robust to the extra/missing corners a jittery freehand stroke produces:
+    /// a square's points hug its rectangle edges, a circle's hug the inscribed
+    /// ellipse, a triangle's hug its three sides — whichever is closest wins.
+    func fitClosed(_ points: [CGPoint]) -> FittedShape? {
+        let box = StrokeGeometry.boundingBox(points)
+        guard box.width > 1, box.height > 1 else { return nil }
+        let diagonal = hypot(box.width, box.height)
+        let tolerance = options.shapeResidualTolerance * diagonal
+
+        var best: (shape: FittedShape, residual: CGFloat)?
+        func consider(_ shape: FittedShape, _ residual: CGFloat) {
+            if best == nil || residual < best!.residual { best = (shape, residual) }
+        }
+
+        // Rectangle: the axis-aligned bounding box.
+        consider(.rectangle(box), average(points) { Self.distanceToRectEdges($0, box) })
+
+        // Ellipse: inscribed in the bounding box.
+        consider(.ellipse(in: box), Self.ellipseResidual(points, box))
+
+        // Triangle: through the three strongest corners, ordered along the stroke so
+        // the polygon winds the way it was drawn. Only offered when at least three
+        // dominant corners exist (a smooth blob has none and stays rect/ellipse).
+        let corners = StrokeGeometry.dominantCorners(points, maxCorners: 6)
+        if corners.count >= 3 {
+            let three = Self.orderAlongStroke(Array(corners.prefix(3)), points: points)
+            consider(.triangle(three), average(points) { Self.distanceToPolygonEdges($0, three) })
+        }
+
+        guard let best, best.residual <= tolerance else { return nil }
+        return best.shape
+    }
+
+    /// Average of `f` over the points (used for residual scoring).
+    private func average(_ points: [CGPoint], _ f: (CGPoint) -> CGFloat) -> CGFloat {
+        guard !points.isEmpty else { return .greatestFiniteMagnitude }
+        return points.reduce(0) { $0 + f($1) } / CGFloat(points.count)
     }
 
     // MARK: - Line
@@ -101,20 +133,7 @@ public struct ShapeFitter: Sendable {
                 CGPoint(x: c.x + d.x * tmax, y: c.y + d.y * tmax))
     }
 
-    // MARK: - Rectangle
-
-    /// Axis-aligned rectangle from the bounding box, requiring four dominant
-    /// corners, paired with the average point-to-nearest-edge residual.
-    func rectangleCandidate(_ points: [CGPoint]) -> (FittedShape, CGFloat)? {
-        let corners = StrokeGeometry.dominantCorners(points, maxCorners: 6)
-        guard corners.count == 4 else { return nil }
-        let box = StrokeGeometry.boundingBox(points)
-        guard box.width > 0, box.height > 0 else { return nil }
-        let residual = points
-            .map { Self.distanceToRectEdges($0, box) }
-            .reduce(0, +) / CGFloat(points.count)
-        return (.rectangle(box), residual)
-    }
+    // MARK: - Rectangle / triangle / ellipse residual helpers
 
     /// Distance from a point to the nearest of the four sides of `rect`.
     static func distanceToRectEdges(_ p: CGPoint, _ rect: CGRect) -> CGFloat {
@@ -123,31 +142,6 @@ public struct ShapeFitter: Sendable {
         let dTop = abs(p.y - rect.minY)
         let dBottom = abs(p.y - rect.maxY)
         return min(min(dLeft, dRight), min(dTop, dBottom))
-    }
-
-    /// Bounding-box diagonal length, the normalization scale for shape residuals.
-    static func diagonal(of points: [CGPoint]) -> CGFloat {
-        let box = StrokeGeometry.boundingBox(points)
-        return hypot(box.width, box.height)
-    }
-
-    // MARK: - Ellipse
-
-    /// Ellipse inscribed in the bounding box, requiring the stroke be smooth
-    /// (fewer than 3 sharp corners), paired with the normalized radial residual
-    /// scaled to points. Rejected if a rectangle fits the same points better.
-    func ellipseCandidate(_ points: [CGPoint]) -> (FittedShape, CGFloat)? {
-        let corners = StrokeGeometry.dominantCorners(points, maxCorners: 6)
-        guard corners.count < 3 else { return nil }
-        let box = StrokeGeometry.boundingBox(points)
-        guard box.width > 0, box.height > 0 else { return nil }
-        let ellipseResidual = Self.ellipseResidual(points, box)
-        // A rectangle edge fit that is clearly better means this is a boxy shape.
-        let rectResidual = points
-            .map { Self.distanceToRectEdges($0, box) }
-            .reduce(0, +) / CGFloat(points.count)
-        guard ellipseResidual < rectResidual else { return nil }
-        return (.ellipse(in: box), ellipseResidual)
     }
 
     /// Average distance (in points) of the stroke from the inscribed ellipse.
@@ -161,20 +155,6 @@ public struct ShapeFitter: Sendable {
             sum += abs(hypot(nx, ny) - 1)   // 0 on the boundary
         }
         return sum / CGFloat(points.count) * ((rx + ry) / 2)
-    }
-
-    // MARK: - Triangle
-
-    /// Triangle through the three dominant corners (ordered along the stroke),
-    /// paired with the average point-to-nearest-edge residual.
-    func triangleCandidate(_ points: [CGPoint]) -> (FittedShape, CGFloat)? {
-        let corners = StrokeGeometry.dominantCorners(points, maxCorners: 6)
-        guard corners.count == 3 else { return nil }
-        let ordered = Self.orderAlongStroke(corners, points: points)
-        let residual = points
-            .map { Self.distanceToPolygonEdges($0, ordered) }
-            .reduce(0, +) / CGFloat(points.count)
-        return (.triangle(ordered), residual)
     }
 
     /// Re-orders vertices by their first appearance along the stroke so the
