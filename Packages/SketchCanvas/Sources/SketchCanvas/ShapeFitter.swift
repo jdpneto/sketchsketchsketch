@@ -28,30 +28,33 @@ public struct ShapeFitter: Sendable {
     }
 
     /// Best-fit shape above threshold, or nil if the stroke should stay freehand.
-    /// (Extended task-by-task; closed shapes checked before line so a rectangular
-    /// stroke is never misclassified as a line.)
+    /// Closed strokes try rectangle/triangle/ellipse; open strokes try arrow then
+    /// line. Arrow detection is conservative — uncertain arrows fall back to a line.
     public func fit(points: [CGPoint]) -> FittedShape? {
         guard points.count >= 2 else { return nil }
         guard StrokeGeometry.pathLength(points) >= options.minPathLength else { return nil }
 
         let closed = StrokeGeometry.isClosed(points, toleranceFraction: options.closedToleranceFraction)
         let diagonal = Self.diagonal(of: points)
+        let shapeTolerance = options.shapeResidualTolerance * diagonal
 
-        if closed, let (rect, residual) = rectangleCandidate(points),
-           residual <= options.shapeResidualTolerance * diagonal {
-            return rect
+        if closed {
+            if let (rect, residual) = rectangleCandidate(points), residual <= shapeTolerance {
+                return rect
+            }
+            if let (triangle, residual) = triangleCandidate(points), residual <= shapeTolerance {
+                return triangle
+            }
+            if let (ellipse, residual) = ellipseCandidate(points), residual <= shapeTolerance {
+                return ellipse
+            }
+            return nil
         }
 
-        if closed, let (ellipse, residual) = ellipseCandidate(points),
-           residual <= options.shapeResidualTolerance * diagonal {
-            return ellipse
+        // Open stroke: an arrow takes priority over a bare line when its head is clear.
+        if let arrow = arrowCandidate(points) {
+            return arrow
         }
-
-        if closed, let (triangle, residual) = triangleCandidate(points),
-           residual <= options.shapeResidualTolerance * diagonal {
-            return triangle
-        }
-
         if let (line, residual) = lineCandidate(points), residual <= options.lineResidualTolerance {
             return line
         }
@@ -209,5 +212,69 @@ public struct ShapeFitter: Sendable {
         t = max(0, min(1, t))
         let proj = CGPoint(x: a.x + t * dx, y: a.y + t * dy)
         return hypot(p.x - proj.x, p.y - proj.y)
+    }
+
+    // MARK: - Arrow
+
+    /// An arrow: a straight shaft prefix plus a short head tail that deviates
+    /// from the shaft line. Returns nil (caller falls back to a line) unless a
+    /// clean shaft + off-axis head is found.
+    func arrowCandidate(_ points: [CGPoint]) -> FittedShape? {
+        guard points.count >= 6 else { return nil }
+        // Closed strokes are never arrows.
+        guard !StrokeGeometry.isClosed(points, toleranceFraction: options.closedToleranceFraction)
+        else { return nil }
+
+        let resolution = 48
+        let rs = StrokeGeometry.resampled(points, count: resolution)
+        let total = StrokeGeometry.pathLength(rs)
+        guard total > 0 else { return nil }
+
+        let minHeadFraction: CGFloat = 0.08   // head must be a real feature
+        let maxHeadFraction: CGFloat = 0.35   // but small vs. the shaft
+        let minHeadDeviation: CGFloat = 12    // head must leave the shaft line
+
+        var best: (shaft: [CGPoint], head: [CGPoint], shaftResidual: CGFloat)?
+
+        let lower = Int(CGFloat(rs.count) * 0.45)
+        let upper = Int(CGFloat(rs.count) * 0.90)
+        guard lower < upper else { return nil }
+
+        for j in lower...upper {
+            let shaft = Array(rs[0...j])
+            let head = Array(rs[j...])
+            guard shaft.count >= 2, head.count >= 2 else { continue }
+
+            let headFraction = StrokeGeometry.pathLength(head) / total
+            guard headFraction >= minHeadFraction, headFraction <= maxHeadFraction else { continue }
+
+            guard let (shaftLine, shaftResidual) = lineCandidate(shaft),
+                  case let .line(a, b) = shaftLine,
+                  shaftResidual <= options.lineResidualTolerance else { continue }
+
+            // The head must actually peel away from the shaft's line.
+            let headDeviation = head
+                .map { StrokeGeometry.perpendicularDistance($0, toLineFrom: a, to: b) }
+                .max() ?? 0
+            guard headDeviation >= minHeadDeviation else { continue }
+
+            if best == nil || shaftResidual < best!.shaftResidual {
+                best = (shaft, head, shaftResidual)
+            }
+        }
+
+        guard let result = best,
+              let (shaftLine, _) = lineCandidate(result.shaft),
+              case let .line(a, b) = shaftLine else { return nil }
+
+        // Tip = the shaft endpoint nearest the head; tail = the other endpoint.
+        let headCentroid = CGPoint(
+            x: result.head.map(\.x).reduce(0, +) / CGFloat(result.head.count),
+            y: result.head.map(\.y).reduce(0, +) / CGFloat(result.head.count))
+        let aIsTip = hypot(a.x - headCentroid.x, a.y - headCentroid.y)
+            < hypot(b.x - headCentroid.x, b.y - headCentroid.y)
+        let tip = aIsTip ? a : b
+        let tail = aIsTip ? b : a
+        return .arrow(from: tail, to: tip)
     }
 }
