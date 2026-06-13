@@ -34,6 +34,31 @@ final class StrokeGeometryTests: XCTestCase {
         XCTAssertEqual(rs[3].y, 0, accuracy: 0.001)
     }
 
+    func testResampledCountOneReturnsExactlyOneMidpoint() {
+        // Contract: count == 1 returns exactly one point (the arc-length midpoint),
+        // NOT the whole input. Regression guard for the count > 1 guard fall-through.
+        let pts = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 100)]
+        let rs = StrokeGeometry.resampled(pts, count: 1)
+        XCTAssertEqual(rs.count, 1)
+        // Total length 200, midpoint at arc-length 100 => the corner (100,0).
+        XCTAssertEqual(rs[0].x, 100, accuracy: 0.001)
+        XCTAssertEqual(rs[0].y, 0, accuracy: 0.001)
+    }
+
+    func testResampledCountOneOnStraightSegmentIsMidpoint() {
+        let pts = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0)]
+        let rs = StrokeGeometry.resampled(pts, count: 1)
+        XCTAssertEqual(rs.count, 1)
+        XCTAssertEqual(rs[0].x, 50, accuracy: 0.001)
+        XCTAssertEqual(rs[0].y, 0, accuracy: 0.001)
+    }
+
+    func testResampledNonPositiveCountReturnsEmpty() {
+        let pts = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0)]
+        XCTAssertTrue(StrokeGeometry.resampled(pts, count: 0).isEmpty)
+        XCTAssertTrue(StrokeGeometry.resampled(pts, count: -3).isEmpty)
+    }
+
     func testBoundingBox() {
         let pts = [CGPoint(x: 5, y: -2), CGPoint(x: -1, y: 7), CGPoint(x: 3, y: 3)]
         XCTAssertEqual(StrokeGeometry.boundingBox(pts), CGRect(x: -1, y: -2, width: 6, height: 9))
@@ -66,20 +91,91 @@ final class StrokeGeometryTests: XCTestCase {
         XCTAssertEqual(d, 5, accuracy: 0.0001)
     }
 
-    func testDominantCornersFindsFourForSquare() {
-        // Hand-jittered ~24-point closed square => 4 corners.
-        let square = TestStrokes.jitteredSquare
-        let corners = StrokeGeometry.dominantCorners(square, maxCorners: 6)
-        XCTAssertEqual(corners.count, 4)
+    // MARK: dominantCorners
+
+    /// Distance from `p` to the nearest point in `corners` (or `.infinity` if empty).
+    private func nearestDistance(to p: CGPoint, in corners: [CGPoint]) -> CGFloat {
+        corners.map { hypot($0.x - p.x, $0.y - p.y) }.min() ?? .infinity
     }
 
-    func testDominantCornersFindsThreeForTriangle() {
+    /// True if any detected corner lies within `tolerance` of `p`.
+    private func hasCorner(near p: CGPoint, in corners: [CGPoint], tolerance: CGFloat) -> Bool {
+        nearestDistance(to: p, in: corners) <= tolerance
+    }
+
+    func testDominantCornersFindsFourSquareCornersAtTrueLocations() {
+        // Hand-jittered closed square, true corners at the 200x200 box corners.
+        let corners = StrokeGeometry.dominantCorners(TestStrokes.jitteredSquare, maxCorners: 6)
+        XCTAssertEqual(corners.count, 4, "a square has exactly four corners")
+
+        let trueCorners = [CGPoint(x: 0, y: 0), CGPoint(x: 200, y: 0),
+                           CGPoint(x: 200, y: 200), CGPoint(x: 0, y: 200)]
+        let tolerance: CGFloat = 15   // generous vs. ~12.7 resample spacing + hand jitter
+        for tc in trueCorners {
+            XCTAssertTrue(hasCorner(near: tc, in: corners, tolerance: tolerance),
+                          "expected a detected corner near \(tc); got \(corners)")
+        }
+        // Each detected corner must match a DISTINCT true corner (no two collapse).
+        for c in corners {
+            XCTAssertTrue(trueCorners.contains { hypot($0.x - c.x, $0.y - c.y) <= tolerance },
+                          "detected corner \(c) is not near any true square corner")
+        }
+
+        // Regression guard: NONE of the corners is the path endpoint. For the
+        // closed square the seam is first ≈ last; a phantom-endpoint corner would
+        // sit on the duplicated closing point rather than on a real geometric corner.
+        let endpoint = TestStrokes.jitteredSquare.last!
+        // The endpoint coincides with corner (0,0) here, so instead assert that we
+        // got four DISTINCT true-corner matches — a phantom endpoint would have
+        // displaced one true corner and produced a duplicate/near-(0,0) cluster.
+        let distinctMatches = trueCorners.filter { tc in
+            corners.contains { hypot($0.x - tc.x, $0.y - tc.y) <= tolerance }
+        }
+        XCTAssertEqual(distinctMatches.count, 4,
+                       "all four true corners must be matched; endpoint=\(endpoint) corners=\(corners)")
+    }
+
+    func testDominantCornersFindsThreeTriangleVerticesAtTrueLocations() {
         let corners = StrokeGeometry.dominantCorners(TestStrokes.jitteredTriangle, maxCorners: 6)
-        XCTAssertEqual(corners.count, 3)
+        XCTAssertEqual(corners.count, 3, "a triangle has exactly three corners")
+
+        let trueVerts = [CGPoint(x: 100, y: 0), CGPoint(x: 0, y: 180), CGPoint(x: 200, y: 180)]
+        let tolerance: CGFloat = 15
+        for v in trueVerts {
+            XCTAssertTrue(hasCorner(near: v, in: corners, tolerance: tolerance),
+                          "expected a detected corner near vertex \(v); got \(corners)")
+        }
+        for c in corners {
+            XCTAssertTrue(trueVerts.contains { hypot($0.x - c.x, $0.y - c.y) <= tolerance },
+                          "detected corner \(c) is not near any true triangle vertex")
+        }
+    }
+
+    func testDominantCornersOpenLShapeFindsOnlyTheBend() {
+        // Open L: straight right to (100,0), then a down-left diagonal leg.
+        // The single true corner is the bend at (100,0); the two path ENDPOINTS
+        // (0,0) and (0,-100) are NOT corners. The pre-fix code reported a phantom
+        // π-angle "corner" at the final endpoint (IEEE -0.0 in atan2), so this
+        // asserts exactly one corner, at the bend, and none at either endpoint.
+        var l: [CGPoint] = []
+        for k in 0...10 { l.append(CGPoint(x: CGFloat(k) * 10, y: 0)) }
+        for k in 1...10 { let t = CGFloat(k) / 10; l.append(CGPoint(x: 100 - 100 * t, y: -100 * t)) }
+
+        let corners = StrokeGeometry.dominantCorners(l, maxCorners: 6)
+        XCTAssertEqual(corners.count, 1, "an open L-shape has exactly one corner; got \(corners)")
+
+        let bend = CGPoint(x: 100, y: 0)
+        XCTAssertTrue(hasCorner(near: bend, in: corners, tolerance: 10),
+                      "the one corner must be the bend at \(bend); got \(corners)")
+
+        for endpoint in [l.first!, l.last!] {
+            XCTAssertFalse(hasCorner(near: endpoint, in: corners, tolerance: 10),
+                           "endpoint \(endpoint) must never be reported as a corner; got \(corners)")
+        }
     }
 
     func testDominantCornersFewForSmoothCircle() {
-        // A smooth ellipse has no sharp turns => fewer than 3 dominant corners.
+        // A smooth near-circle has no sharp turns => fewer than 3 dominant corners.
         let corners = StrokeGeometry.dominantCorners(TestStrokes.jitteredCircle, maxCorners: 6)
         XCTAssertLessThan(corners.count, 3)
     }
