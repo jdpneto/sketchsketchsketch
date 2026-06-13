@@ -42,6 +42,11 @@ public struct ShapeFitter: Sendable {
             return rect
         }
 
+        if closed, let (ellipse, residual) = ellipseCandidate(points),
+           residual <= options.shapeResidualTolerance * diagonal {
+            return ellipse
+        }
+
         if let (line, residual) = lineCandidate(points), residual <= options.lineResidualTolerance {
             return line
         }
@@ -116,5 +121,37 @@ public struct ShapeFitter: Sendable {
     static func diagonal(of points: [CGPoint]) -> CGFloat {
         let box = StrokeGeometry.boundingBox(points)
         return hypot(box.width, box.height)
+    }
+
+    // MARK: - Ellipse
+
+    /// Ellipse inscribed in the bounding box, requiring the stroke be smooth
+    /// (fewer than 3 sharp corners), paired with the normalized radial residual
+    /// scaled to points. Rejected if a rectangle fits the same points better.
+    func ellipseCandidate(_ points: [CGPoint]) -> (FittedShape, CGFloat)? {
+        let corners = StrokeGeometry.dominantCorners(points, maxCorners: 6)
+        guard corners.count < 3 else { return nil }
+        let box = StrokeGeometry.boundingBox(points)
+        guard box.width > 0, box.height > 0 else { return nil }
+        let ellipseResidual = Self.ellipseResidual(points, box)
+        // A rectangle edge fit that is clearly better means this is a boxy shape.
+        let rectResidual = points
+            .map { Self.distanceToRectEdges($0, box) }
+            .reduce(0, +) / CGFloat(points.count)
+        guard ellipseResidual < rectResidual else { return nil }
+        return (.ellipse(in: box), ellipseResidual)
+    }
+
+    /// Average distance (in points) of the stroke from the inscribed ellipse.
+    static func ellipseResidual(_ points: [CGPoint], _ rect: CGRect) -> CGFloat {
+        let cx = rect.midX, cy = rect.midY
+        let rx = rect.width / 2, ry = rect.height / 2
+        guard rx > 0, ry > 0 else { return .greatestFiniteMagnitude }
+        var sum: CGFloat = 0
+        for p in points {
+            let nx = (p.x - cx) / rx, ny = (p.y - cy) / ry
+            sum += abs(hypot(nx, ny) - 1)   // 0 on the boundary
+        }
+        return sum / CGFloat(points.count) * ((rx + ry) / 2)
     }
 }

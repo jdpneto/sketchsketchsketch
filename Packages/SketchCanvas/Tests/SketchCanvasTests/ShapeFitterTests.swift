@@ -54,4 +54,28 @@ final class ShapeFitterTests: XCTestCase {
         // The noisy line is open and has no 4 corners — not a rectangle.
         XCTAssertNil(fitter.rectangleCandidate(TestStrokes.noisyLine))
     }
+
+    // MARK: - Ellipse
+
+    func testJitteredCircleFitsEllipse() {
+        guard case let .ellipse(rect)? = fitter.fit(points: TestStrokes.jitteredCircle) else {
+            return XCTFail("expected an ellipse")
+        }
+        XCTAssertEqual(rect.midX, 100, accuracy: 6)
+        XCTAssertEqual(rect.midY, 100, accuracy: 6)
+        XCTAssertEqual(rect.width, 200, accuracy: 12)
+        XCTAssertEqual(rect.height, 200, accuracy: 12)
+    }
+
+    func testSquareDoesNotFitEllipse() {
+        // A 4-corner square's ellipse residual loses to its rectangle residual.
+        if case .ellipse? = fitter.fit(points: TestStrokes.jitteredSquare) {
+            XCTFail("square must not snap to an ellipse")
+        }
+    }
+
+    func testEllipseCandidateRejectsTriangle() {
+        // Three sharp corners — has corners, so it is not a smooth ellipse.
+        XCTAssertNil(fitter.ellipseCandidate(TestStrokes.jitteredTriangle))
+    }
 }
