@@ -1,0 +1,81 @@
+import Foundation
+import CoreGraphics
+
+public struct ShapeFitter: Sendable {
+    public struct Options: Sendable {
+        public var closedToleranceFraction: CGFloat   // endpoint gap < this * pathLength => closed
+        public var lineResidualTolerance: CGFloat     // max avg perp distance for a line
+        public var shapeResidualTolerance: CGFloat    // max avg fit error (fraction of diagonal) for rect/ellipse/triangle
+        public var minPathLength: CGFloat             // ignore tiny strokes
+
+        public init(closedToleranceFraction: CGFloat = 0.18,
+                    lineResidualTolerance: CGFloat = 6,
+                    shapeResidualTolerance: CGFloat = 0.12,
+                    minPathLength: CGFloat = 40) {
+            self.closedToleranceFraction = closedToleranceFraction
+            self.lineResidualTolerance = lineResidualTolerance
+            self.shapeResidualTolerance = shapeResidualTolerance
+            self.minPathLength = minPathLength
+        }
+
+        public static let `default` = Options()
+    }
+
+    public let options: Options
+
+    public init(options: Options = .default) {
+        self.options = options
+    }
+
+    /// Best-fit shape above threshold, or nil if the stroke should stay freehand.
+    /// (Extended task-by-task; for now: a straight line or nil.)
+    public func fit(points: [CGPoint]) -> FittedShape? {
+        guard points.count >= 2 else { return nil }
+        guard StrokeGeometry.pathLength(points) >= options.minPathLength else { return nil }
+
+        if let (line, residual) = lineCandidate(points), residual <= options.lineResidualTolerance {
+            return line
+        }
+        return nil
+    }
+
+    // MARK: - Line
+
+    /// Total-least-squares line, returned as a `.line` between the projected
+    /// endpoints, paired with the average perpendicular residual.
+    func lineCandidate(_ points: [CGPoint]) -> (FittedShape, CGFloat)? {
+        guard points.count >= 2 else { return nil }
+        let (centroid, direction) = Self.totalLeastSquaresLine(points)
+        let (a, b) = Self.projectEndpoints(points, through: centroid, direction: direction)
+        guard a != b else { return nil }
+        let residual = points
+            .map { StrokeGeometry.perpendicularDistance($0, toLineFrom: a, to: b) }
+            .reduce(0, +) / CGFloat(points.count)
+        return (.line(from: a, to: b), residual)
+    }
+
+    /// Returns a point on the best-fit line (the centroid) and a unit direction.
+    static func totalLeastSquaresLine(_ pts: [CGPoint]) -> (centroid: CGPoint, direction: CGPoint) {
+        let n = CGFloat(pts.count)
+        let mx = pts.map(\.x).reduce(0, +) / n
+        let my = pts.map(\.y).reduce(0, +) / n
+        var sxx: CGFloat = 0, syy: CGFloat = 0, sxy: CGFloat = 0
+        for p in pts {
+            let dx = p.x - mx, dy = p.y - my
+            sxx += dx * dx; syy += dy * dy; sxy += dx * dy
+        }
+        // Orientation of the principal axis of the point scatter.
+        let theta = 0.5 * atan2(2 * sxy, sxx - syy)
+        return (CGPoint(x: mx, y: my), CGPoint(x: cos(theta), y: sin(theta)))
+    }
+
+    /// Projects every point onto the line and returns the two extreme projections.
+    static func projectEndpoints(_ pts: [CGPoint], through c: CGPoint,
+                                 direction d: CGPoint) -> (CGPoint, CGPoint) {
+        func projection(_ p: CGPoint) -> CGFloat { (p.x - c.x) * d.x + (p.y - c.y) * d.y }
+        let ts = pts.map(projection)
+        let tmin = ts.min() ?? 0, tmax = ts.max() ?? 0
+        return (CGPoint(x: c.x + d.x * tmin, y: c.y + d.y * tmin),
+                CGPoint(x: c.x + d.x * tmax, y: c.y + d.y * tmax))
+    }
+}
