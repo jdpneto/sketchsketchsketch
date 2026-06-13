@@ -39,6 +39,11 @@ final class PageCanvasView: UIView {
         self.canvas = cv
         super.init(frame: CGRect(origin: .zero, size: paper.renderSize))
 
+        // X-06: keep user-chosen ink colors exact. PencilKit only auto-darkens
+        // ink when the canvas's interface style is dark; pin the (transparent)
+        // canvas to light so picked colors render as-is. The paper background
+        // view still adapts to dark mode independently.
+        cv.overrideUserInterfaceStyle = .light
         cv.backgroundColor = .clear
         cv.isOpaque = false
         // Per-page zoom config lives here; the outer scroll/zoom is coordinated in

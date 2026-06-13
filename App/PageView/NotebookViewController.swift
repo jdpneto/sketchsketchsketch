@@ -73,6 +73,9 @@ final class NotebookViewController: UIViewController {
         return cv
     }()
 
+    /// Backing store for the pencil-only drawing policy flag (P2-05).
+    var _pencilOnly = false
+
     /// Whether infinite-next-page auto-append is on (default on, spec §3).
     var infiniteNextPageEnabled = true
     /// Guards against re-appending while one auto-append is already in flight.
@@ -252,7 +255,7 @@ final class NotebookViewController: UIViewController {
         let data = document.drawingData(for: pageID)   // lazy read + cache (Task 15)
         pageCanvas.configure(paper: paper, customImage: customImage(for: paper), drawingData: data)
         pageCanvas.apply(tool: tools.currentTool)
-        pageCanvas.setDrawingPolicy(.anyInput)
+        pageCanvas.setDrawingPolicy(pencilOnly ? .pencilOnly : .anyInput)
         pageCanvas.setSharedUndoManager(notebookUndoManager)
         // Hold-to-snap: feed each finished stroke to the shape snapper (P2-10).
         pageCanvas.onStrokeEnded = { [weak self, weak pageCanvas] in
@@ -675,6 +678,68 @@ extension NotebookViewController {
             if !navigator.isHidden {
                 navigator.reloadItems(at: navigator.indexPathsForVisibleItems)
             }
+        }
+    }
+}
+
+// MARK: - Per-page paper template (P2-12)
+
+extension NotebookViewController {
+    /// A `UIMenu` for changing the focused page's paper. Hang this off a page-chrome
+    /// "•••" button or a long-press; selecting a template swaps the background only.
+    func paperMenu(forPageAt index: Int) -> UIMenu {
+        let current = document.paperSpec(forPageAt: index)
+        return PagePaperMenu.menu(current: current) { [weak self] newSpec in
+            self?.changePaper(to: newSpec, forPageAt: index)
+        }
+    }
+
+    /// Applies a new paper override and registers one undo that restores the old
+    /// one. Ink is untouched — only the page's background view re-renders (§9).
+    func changePaper(to newSpec: PaperSpec, forPageAt index: Int) {
+        let oldSpec = document.paperSpec(forPageAt: index)
+        // Per-page override is nil when it matches the notebook default.
+        let newOverride: PaperSpec? = (newSpec == document.manifest.paper) ? nil : newSpec
+        let oldOverride: PaperSpec? = (oldSpec == document.manifest.paper) ? nil : oldSpec
+
+        document.setPaperOverride(newOverride, forPageAt: index)
+        refreshPaperBackground(forPageAt: index)
+
+        notebookUndoManager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                target.changePaper(to: oldOverride ?? target.document.manifest.paper,
+                                   forPageAt: index)
+            }
+        }
+        notebookUndoManager.setActionName("Change Paper")
+    }
+
+    /// Re-applies the page's paper to its live cell's `PaperBackgroundView` (Task 16)
+    /// and invalidates the off-screen preview so it regenerates with the new paper.
+    private func refreshPaperBackground(forPageAt index: Int) {
+        let spec = document.paperSpec(forPageAt: index)
+        let pageID = document.manifest.pages[index].id
+        previewCache.invalidate(pageID)
+        if let cell = visibleCell(forPageAt: index) {
+            cell.updatePaper(spec, customImage: customImage(for: spec))
+        }
+    }
+}
+
+// MARK: - Pencil-only (P2-05)
+
+extension NotebookViewController {
+    /// When true, finger input scrolls/zooms and only the Pencil draws.
+    private(set) var pencilOnly: Bool {
+        get { _pencilOnly }
+        set { _pencilOnly = newValue }
+    }
+
+    func setPencilOnly(_ enabled: Bool) {
+        pencilOnly = enabled
+        let policy: PKCanvasViewDrawingPolicy = enabled ? .pencilOnly : .anyInput
+        for cell in collectionView.visibleCells {
+            (cell as? PageCell)?.liveView?.setDrawingPolicy(policy)
         }
     }
 }
