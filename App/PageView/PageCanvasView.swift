@@ -27,6 +27,9 @@ final class PageCanvasView: UIView {
     var onDrawingChanged: ((Data) -> Void)?
     /// Fires synchronously when the user lifts the pencil at a stroke's end.
     var onStrokeEnded: (() -> Void)?
+    /// Fires when the page canvas scroll view's zoom scale changes (P2-08).
+    /// The controller uses this to disable outer-collection scrolling while zoomed.
+    var onZoomChanged: ((CGFloat) -> Void)?
 
     init(paper: PaperSpec) {
         let bg = PaperBackgroundView(paper: paper)
@@ -110,5 +113,19 @@ extension PageCanvasView: PKCanvasViewDelegate {
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
         onStrokeEnded?()
+    }
+
+    // MARK: UIScrollViewDelegate — zoom reporting (P2-08)
+    // PKCanvasViewDelegate inherits UIScrollViewDelegate; we implement scrollViewDidZoom
+    // here (while the controller remains the PKCanvasViewDelegate owner) so the controller
+    // can observe zoom changes via the onZoomChanged callback without stealing the delegate.
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        onZoomChanged?(scrollView.zoomScale)
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView,
+                                 with view: UIView?, atScale scale: CGFloat) {
+        onZoomChanged?(scale)
     }
 }

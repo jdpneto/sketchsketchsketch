@@ -22,18 +22,14 @@ final class NotebookViewController: UIViewController {
 
     private let previewCache = PagePreviewCache()
 
-    /// A small pool of reusable live page views. Only visible pages get one; we
-    /// keep a couple of spares so fast scrolling does not allocate canvases.
+    /// Pool of reusable live page views. Only visible pages hold one; the pool
+    /// grows on demand and shrinks implicitly when views are recycled.
     private var livePool: [PageCanvasView] = []
     /// pageID -> the live view currently rendering it (subset of `livePool`).
     private var liveByPage: [UUID: PageCanvasView] = [:]
-    private let maxLiveViews = 3
 
     /// Combine subscriptions (currently: tool-change observation of `tools`).
     private var cancellables: Set<AnyCancellable> = []
-
-    /// Per-page paper render size in points (portrait/landscape applied).
-    private var pageSize: CGSize { document.paperSpec(forPageAt: 0).renderSize }
 
     /// Horizontal inset so the page sits centered with margins like the placeholder.
     private let pageMargin: CGFloat = 24
@@ -116,6 +112,12 @@ final class NotebookViewController: UIViewController {
         pageCanvas.apply(tool: tools.currentTool)
         pageCanvas.setDrawingPolicy(.anyInput)
         pageCanvas.setSharedUndoManager(notebookUndoManager)
+        // Page-scoped zoom coordination (P2-08): while this page is magnified,
+        // disable the outer collection's vertical scrolling so the canvas's own
+        // scroll view handles panning within the zoomed page.
+        pageCanvas.onZoomChanged = { [weak self] _ in
+            self?.recomputeOuterScrollEnabled()
+        }
         pageCanvas.onDrawingChanged = { [weak self] newData in
             self?.handleDrawingChanged(pageID: pageID, data: newData)
         }
@@ -143,7 +145,12 @@ final class NotebookViewController: UIViewController {
             previewCache.setPreview(image, for: pageID)
         }
         view.onDrawingChanged = nil
+        view.onZoomChanged = nil
+        if view.canvas.zoomScale != 1 {
+            view.canvas.setZoomScale(1, animated: false)
+        }
         liveByPage[pageID] = nil
+        recomputeOuterScrollEnabled()
     }
 
     // MARK: - Edit + autosave wiring
@@ -262,6 +269,19 @@ extension NotebookViewController: UICollectionViewDelegateFlowLayout {
             let paper = document.paperSpec(forPageAt: indexPath.item)
             pageCell.showPreview(previewImage(for: pageID), paper: paper, customImage: customImage(for: paper))
         }
+    }
+}
+
+// MARK: - Page-scoped zoom coordination (P2-08)
+
+extension NotebookViewController {
+    /// Outer vertical scrolling is enabled only when no live page is currently
+    /// zoomed in. While any visible page has `zoomScale > 1`, its own scroll view
+    /// handles panning within the zoomed content; freezing the collection prevents
+    /// a pinch-pan from also scrolling through pages.
+    func recomputeOuterScrollEnabled() {
+        let anyZoomed = liveByPage.values.contains { $0.canvas.zoomScale > 1.0001 }
+        collectionView.isScrollEnabled = !anyZoomed
     }
 }
 
