@@ -8,19 +8,24 @@ struct LibraryView: View {
         NavigationSplitView {
             SidebarView()
         } detail: {
-            switch model.selection {
-            case .folder(let path):
-                FolderContentView(folderPath: path)
-            case .recents:
-                FolderContentView(mode: .recents)
-            case .favorites:
-                FolderContentView(mode: .favorites)
-            case .tag(let tag):
-                FolderContentView(mode: .tag(tag))
-            case .trash:
-                TrashView()
-            case nil:
-                ContentUnavailableView("Select a folder", systemImage: "folder")
+            // The detail column needs its own NavigationStack so the value-based
+            // `NavigationLink`s in FolderContentView (notebook -> NotebookView) have
+            // a stack to push onto. Without it the links render but do nothing.
+            NavigationStack {
+                switch model.selection {
+                case .folder(let path):
+                    FolderContentView(folderPath: path)
+                case .recents:
+                    FolderContentView(mode: .recents)
+                case .favorites:
+                    FolderContentView(mode: .favorites)
+                case .tag(let tag):
+                    FolderContentView(mode: .tag(tag))
+                case .trash:
+                    TrashView()
+                case nil:
+                    ContentUnavailableView("Select a folder", systemImage: "folder")
+                }
             }
         }
         .task { await model.start() }
