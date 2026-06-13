@@ -28,18 +28,12 @@ final class ShapeSnapController {
     func handleStrokeEnded(on canvas: PKCanvasView, undoManager: UndoManager) {
         pendingTimer?.invalidate()
         pendingTimer = Timer.scheduledTimer(withTimeInterval: holdDelay, repeats: false) {
-            [weak self, weak canvas] _ in
+            [weak self, weak canvas, weak undoManager] _ in
             MainActor.assumeIsolated {
-                guard let self, let canvas else { return }
+                guard let self, let canvas, let undoManager else { return }
                 self.attemptSnap(on: canvas, undoManager: undoManager)
             }
         }
-    }
-
-    /// Cancels any pending snap (e.g. when the user lifts to a different tool).
-    func cancelPending() {
-        pendingTimer?.invalidate()
-        pendingTimer = nil
     }
 
     private func attemptSnap(on canvas: PKCanvasView, undoManager: UndoManager) {
@@ -93,26 +87,40 @@ final class ShapeSnapController {
         return PKStroke(ink: template.ink, path: newPath)
     }
 
-    /// Applies `newDrawing`, registering one undo that restores `oldDrawing`.
+    /// Applies `newDrawing`, registering one undo step that restores `oldDrawing`.
+    ///
+    /// Programmatic `drawing` edits don't auto-register and can corrupt the
+    /// manager (FB7794075), so the *initial* swap is wrapped in a manual undo
+    /// group with `groupsByEvent` disabled (spec §6/§7). The recursive
+    /// re-registrations happen inside the undo/redo handler, which `UndoManager`
+    /// already groups automatically — so we must NOT touch `groupsByEvent` there.
     private func replaceDrawing(on canvas: PKCanvasView, with newDrawing: PKDrawing,
                                 undoManager: UndoManager) {
         let oldDrawing = canvas.drawing
         let wasGroupingByEvent = undoManager.groupsByEvent
         undoManager.groupsByEvent = false
         undoManager.beginUndoGrouping()
-        canvas.drawing = newDrawing
-        undoManager.registerUndo(withTarget: canvas) { target in
+        applyDrawing(newDrawing, to: canvas, previous: oldDrawing, undoManager: undoManager)
+        undoManager.endUndoGrouping()
+        undoManager.groupsByEvent = wasGroupingByEvent
+    }
+
+    /// Sets `drawing` on `canvas` and registers a symmetric, *recursive* inverse:
+    /// the registered handler re-applies `previous` and, by swapping the
+    /// arguments, registers the inverse-of-the-inverse on every invocation. This
+    /// makes the snap toggle freehand↔snapped indefinitely across undo/redo,
+    /// rather than surviving only a single round trip.
+    private func applyDrawing(_ drawing: PKDrawing, to canvas: PKCanvasView,
+                              previous: PKDrawing, undoManager: UndoManager) {
+        canvas.drawing = drawing
+        undoManager.registerUndo(withTarget: canvas) { [weak self, weak undoManager] target in
             MainActor.assumeIsolated {
-                // Re-register the inverse so redo restores the snapped version.
-                let current = target.drawing
-                undoManager.registerUndo(withTarget: target) { redoTarget in
-                    MainActor.assumeIsolated { redoTarget.drawing = current }
-                }
-                target.drawing = oldDrawing
+                guard let self, let undoManager else { return }
+                // Re-applying `previous` here registers (as the inverse) the swap
+                // that restores `drawing` again — recursively, forever.
+                self.applyDrawing(previous, to: target, previous: drawing, undoManager: undoManager)
             }
         }
         undoManager.setActionName("Snap Shape")
-        undoManager.endUndoGrouping()
-        undoManager.groupsByEvent = wasGroupingByEvent
     }
 }
