@@ -8,6 +8,8 @@ packages:
     path: Packages/SketchbookFormat
   SketchLibrary:
     path: Packages/SketchLibrary
+  SketchCanvas:
+    path: Packages/SketchCanvas
 targets:
   SketchSketchSketch:
     type: application
@@ -16,6 +18,7 @@ targets:
     dependencies:
       - package: SketchbookFormat
       - package: SketchLibrary
+      - package: SketchCanvas
     settings:
       base:
         SWIFT_VERSION: "6.0"
