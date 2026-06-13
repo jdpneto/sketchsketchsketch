@@ -1,0 +1,40 @@
+import XCTest
+import CoreGraphics
+@testable import SketchCanvas
+
+final class ShapeFitterTests: XCTestCase {
+    let fitter = ShapeFitter()
+
+    func testNoisyStraightSegmentFitsLine() {
+        guard case let .line(from, to)? = fitter.fit(points: TestStrokes.noisyLine) else {
+            return XCTFail("expected a line")
+        }
+        // Endpoints projected onto the fitted axis: ~ (0,0) and (200,0).
+        XCTAssertEqual(from.x, 0, accuracy: 4)
+        XCTAssertEqual(from.y, 0, accuracy: 4)
+        XCTAssertEqual(to.x, 200, accuracy: 4)
+        XCTAssertEqual(to.y, 0, accuracy: 4)
+    }
+
+    func testVerticalSegmentFitsLine() {
+        let pts = [CGPoint(x: 0, y: 0), CGPoint(x: 2, y: 50), CGPoint(x: -1, y: 100),
+                   CGPoint(x: 1, y: 150), CGPoint(x: 0, y: 200)]
+        guard case let .line(from, to)? = fitter.fit(points: pts) else {
+            return XCTFail("expected a line")
+        }
+        XCTAssertEqual(from.x, 0, accuracy: 3)
+        XCTAssertEqual(to.x, 0, accuracy: 3)
+        XCTAssertEqual(abs(to.y - from.y), 200, accuracy: 4)
+    }
+
+    func testTinyStrokeIsRejected() {
+        // Below minPathLength (40) — not worth snapping.
+        let pts = [CGPoint(x: 0, y: 0), CGPoint(x: 5, y: 1), CGPoint(x: 10, y: 0)]
+        XCTAssertNil(fitter.fit(points: pts))
+    }
+
+    func testEmptyAndSinglePointReturnNil() {
+        XCTAssertNil(fitter.fit(points: []))
+        XCTAssertNil(fitter.fit(points: [CGPoint(x: 1, y: 1)]))
+    }
+}
