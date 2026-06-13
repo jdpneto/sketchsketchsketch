@@ -36,6 +36,11 @@ final class SketchbookDocument: UIDocument {
 
     private let state: OSAllocatedUnfairLock<State>
 
+    // `nonisolated` so the lock-guarded (`@Sendable`) closures in the page ops can
+    // log on a failure branch; `Logger` is `Sendable`, so this is data-race-free.
+    private nonisolated static let log = Logger(subsystem: "com.davidneto.sketchsketchsketch",
+                                                category: "SketchbookDocument")
+
     /// The current manifest snapshot (page list, paper, title). Read-only to callers;
     /// it is mutated only through the page/paper operations below.
     private(set) var manifest: NotebookManifest
@@ -79,36 +84,61 @@ final class SketchbookDocument: UIDocument {
 
     // MARK: - Page operations (delegate to NotebookPagesEditor, then mark changed)
 
+    /// Inserts a new page and returns its id. The id is pre-generated and passed to
+    /// the editor so the contract stays non-throwing: on success we cache its empty
+    /// drawing, mark dirty, and autosave; on failure we log and create no cache entry
+    /// (the returned id is simply absent from `manifest.pages`).
     @discardableResult
     func addPage(at index: Int?, paperOverride: PaperSpec?) -> UUID {
-        let id = state.withLock { s -> UUID in
-            let id = (try? NotebookPagesEditor.addPage(
-                to: &s.manifest, at: index, paperOverride: paperOverride, store: s.store)) ?? UUID()
-            s.drawingCache[id] = Data()
-            s.manifestDirty = true
-            return id
+        let id = UUID()
+        let inserted = state.withLock { s -> Bool in
+            do {
+                try NotebookPagesEditor.addPage(
+                    to: &s.manifest, at: index, paperOverride: paperOverride, store: s.store, id: id)
+                s.drawingCache[id] = Data()
+                s.manifestDirty = true
+                return true
+            } catch {
+                Self.log.error("addPage failed: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
         }
+        guard inserted else { return id }
         syncManifest()
         updateChangeCount(.done)
         return id
     }
 
     func deletePage(id: UUID) {
-        state.withLock { s in
-            try? NotebookPagesEditor.deletePage(from: &s.manifest, id: id, store: s.store)
-            s.drawingCache[id] = nil
-            s.dirtyPages.remove(id)
-            s.manifestDirty = true
+        let deleted = state.withLock { s -> Bool in
+            do {
+                try NotebookPagesEditor.deletePage(from: &s.manifest, id: id, store: s.store)
+                s.drawingCache[id] = nil
+                s.dirtyPages.remove(id)
+                s.manifestDirty = true
+                return true
+            } catch {
+                Self.log.error("deletePage failed: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
         }
+        guard deleted else { return }
         syncManifest()
         updateChangeCount(.done)
     }
 
     func movePage(from: Int, to: Int) {
-        state.withLock { s in
-            try? NotebookPagesEditor.movePage(in: &s.manifest, from: from, to: to)
-            s.manifestDirty = true
+        let moved = state.withLock { s -> Bool in
+            do {
+                try NotebookPagesEditor.movePage(in: &s.manifest, from: from, to: to)
+                s.manifestDirty = true
+                return true
+            } catch {
+                Self.log.error("movePage failed: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
         }
+        guard moved else { return }
         syncManifest()
         updateChangeCount(.done)
     }
@@ -139,6 +169,48 @@ final class SketchbookDocument: UIDocument {
         manifest = state.withLock { $0.manifest }
     }
 
+    // MARK: - Load lifecycle (refresh the main-actor mirror after a background read)
+    //
+    // `read(from:)` is `nonisolated` and updates only the LOCKED manifest; it
+    // cannot touch the `@MainActor manifest` mirror, so after a load the mirror
+    // would still hold the pre-read value. `open`/`revert` are overridden here to
+    // re-`syncManifest()` once the load finishes, pulling the freshly-read manifest
+    // into the mirror.
+    //
+    // `UIDocument` is `@_nonSendable` and its `open`/`revert` completion is
+    // `@Sendable` and nonisolated, so that closure cannot capture `self` (non-
+    // Sendable) or the caller's non-Sendable handler directly. We capture both as
+    // `nonisolated(unsafe)` locals — safe because the closure body runs entirely
+    // inside `MainActor.assumeIsolated`, and `UIDocument` documents that it invokes
+    // this completion on the calling queue, which is the main queue (these methods
+    // are part of the `@MainActor` UI-facing API). So every use of `self` / the
+    // handler happens on the main actor, never concurrently.
+
+    /// Open the document, then refresh the main-actor `manifest` mirror so callers
+    /// see the manifest produced by `read(from:)` rather than the pre-open snapshot.
+    override func open(completionHandler: ((Bool) -> Void)? = nil) {
+        nonisolated(unsafe) let me = self
+        nonisolated(unsafe) let handler = completionHandler
+        super.open { success in
+            MainActor.assumeIsolated {
+                if success { me.syncManifest() }
+                handler?(success)
+            }
+        }
+    }
+
+    /// Revert to on-disk contents (another `read(from:)`), then refresh the mirror.
+    override func revert(toContentsOf url: URL, completionHandler: ((Bool) -> Void)? = nil) {
+        nonisolated(unsafe) let me = self
+        nonisolated(unsafe) let handler = completionHandler
+        super.revert(toContentsOf: url) { success in
+            MainActor.assumeIsolated {
+                if success { me.syncManifest() }
+                handler?(success)
+            }
+        }
+    }
+
     // MARK: - UIDocument read/write (package directory, no FileWrapper snapshot)
     //
     // These three override points are `nonisolated` (UIDocument calls them on a
@@ -166,6 +238,12 @@ final class SketchbookDocument: UIDocument {
 
     /// Save: write only dirty pages and (if changed) the manifest, each atomically,
     /// into the existing package directory. Unchanged page files are left untouched.
+    ///
+    /// Limitation: this writes only dirty pages, which is correct for autosave
+    /// *in place* (`url == originalContentsURL`). A true Save-As to a different
+    /// `url` would also need every *clean* page file copied from `originalContentsURL`
+    /// into the new package, since those bytes live only at the old location. That
+    /// copy is out of scope for Phase 2 autosave and is intentionally not done here.
     override nonisolated func writeContents(_ contents: Any, to url: URL,
                                             for saveOperation: UIDocument.SaveOperation,
                                             originalContentsURL: URL?) throws {
