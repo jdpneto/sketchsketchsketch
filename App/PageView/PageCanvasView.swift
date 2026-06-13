@@ -46,11 +46,13 @@ final class PageCanvasView: UIView {
         cv.overrideUserInterfaceStyle = .light
         cv.backgroundColor = .clear
         cv.isOpaque = false
-        // Per-page zoom config lives here; the outer scroll/zoom is coordinated in
-        // Task 23. PKCanvasView is itself a UIScrollView.
+        // Page zoom is temporarily disabled: PKCanvasView's internal zoom scales only
+        // the ink, not the sibling paper background, so the two desync. Proper
+        // page-scoped zoom (paper + ink as one unit) needs a rework, so for now keep
+        // the page at 1× rather than ship the broken behavior.
         cv.minimumZoomScale = 1
-        cv.maximumZoomScale = 6
-        cv.drawingPolicy = .pencilOnly
+        cv.maximumZoomScale = 1
+        cv.drawingPolicy = .anyInput
         cv.delegate = self
 
         addSubview(bg)
@@ -82,6 +84,10 @@ final class PageCanvasView: UIView {
         background.paper = paper
         background.customImage = customImage
         canvas.drawing = (try? PKDrawing(data: drawingData)) ?? PKDrawing()
+        // Reset any residual magnification from a previous page this pooled canvas
+        // rendered. A canvas left at zoomScale > 1 has contentSize > bounds, so a
+        // pencil drag scrolls instead of draws (Bug 6).
+        if canvas.zoomScale != 1 { canvas.setZoomScale(1, animated: false) }
         publishInkAccessibility()
     }
 

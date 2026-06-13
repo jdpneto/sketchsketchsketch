@@ -253,6 +253,25 @@ final class SketchbookDocument: UIDocument {
         try fm.createDirectory(at: url.appendingPathComponent("pages", isDirectory: true),
                                withIntermediateDirectories: true)
 
+        // DATA-INTEGRITY: when UIDocument performs a "safe save" it writes to a NEW
+        // temporary `url` and then atomically swaps it over `originalContentsURL`.
+        // We only write *dirty* pages below, so without this the temp package would
+        // be missing every clean page (and possibly the manifest) — the swap would
+        // then drop pages and could leave the notebook unreadable ("needs repair").
+        // Make `url` a COMPLETE copy of the existing package first, then overlay our
+        // changes on top. (In-place overwrites have url == originalContentsURL and
+        // skip this.)
+        if let original = originalContentsURL, original != url,
+           fm.fileExists(atPath: original.path) {
+            let items = (try? fm.contentsOfDirectory(
+                at: original, includingPropertiesForKeys: nil)) ?? []
+            for item in items {
+                let dest = url.appendingPathComponent(item.lastPathComponent)
+                if fm.fileExists(atPath: dest.path) { try? fm.removeItem(at: dest) }
+                try? fm.copyItem(at: item, to: dest)
+            }
+        }
+
         // Snapshot the pages to write and clear the dirty set atomically, so a
         // concurrent edit after this point re-dirties the page for the next save.
         let pendingPages: [UUID: Data] = state.withLock { s in

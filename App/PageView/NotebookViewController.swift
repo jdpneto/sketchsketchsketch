@@ -93,12 +93,16 @@ final class NotebookViewController: UIViewController {
     /// Last integer visible page index reflected in the navigator highlight; used to
     /// refresh the strip only when the visible page actually changes during a scroll.
     private var lastIndicatedPage = -1
+    /// Last collection bounds the page sizes were computed for. The flow layout caches
+    /// item sizes, so when the view settles to its real size (or on rotation), we must
+    /// invalidate or pages keep a stale size.
+    private var lastLaidOutSize: CGSize = .zero
 
     private(set) lazy var collectionView: UICollectionView = {
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = .vertical
-        layout.minimumLineSpacing = 28
-        layout.sectionInset = UIEdgeInsets(top: 28, left: 0, bottom: 28, right: 0)
+        layout.minimumLineSpacing = 14
+        layout.sectionInset = UIEdgeInsets(top: 14, left: 0, bottom: 14, right: 0)
         let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
         cv.backgroundColor = .systemGroupedBackground
         cv.alwaysBounceVertical = true
@@ -201,6 +205,22 @@ final class NotebookViewController: UIViewController {
         }
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let size = collectionView.bounds.size
+        guard size.width > 0, size.height > 0,
+              abs(size.width - lastLaidOutSize.width) > 0.5
+                || abs(size.height - lastLaidOutSize.height) > 0.5 else { return }
+        let current = lastLaidOutSize == .zero ? 0 : visiblePageIndex
+        lastLaidOutSize = size
+        // Item sizes depend on the collection bounds (fit-to-viewport); recompute now
+        // that the real size is known, then keep the current page centered.
+        collectionView.collectionViewLayout.invalidateLayout()
+        DispatchQueue.main.async { [weak self] in
+            self?.scrollToPage(current, animated: false)
+        }
+    }
+
     // MARK: - Undo / redo (P2-09, X-13)
 
     /// Toolbar-button + key-command undo. The shared manager is the same one the
@@ -270,11 +290,14 @@ final class NotebookViewController: UIViewController {
     /// Layout size for the page at `index`, scaled so the page fits the collection
     /// width minus margins, preserving the paper aspect ratio.
     func cellSize(forItemAt index: Int) -> CGSize {
-        let paper = document.paperSpec(forPageAt: index)
-        let native = paper.renderSize
-        let availableWidth = max(1, collectionView.bounds.width - pageMargin * 2)
-        let scale = availableWidth / native.width
-        return CGSize(width: availableWidth, height: native.height * scale)
+        let native = document.paperSpec(forPageAt: index).renderSize
+        // Fit the whole page within the visible viewport (width AND height), so one
+        // page is roughly one screenful and pages follow each other closely rather
+        // than each portrait page being ~2 screens tall with big empty gaps.
+        let availW = max(1, collectionView.bounds.width - pageMargin * 2)
+        let availH = max(1, collectionView.bounds.height - pageMargin * 2)
+        let scale = min(availW / native.width, availH / native.height)
+        return CGSize(width: native.width * scale, height: native.height * scale)
     }
 
     // MARK: - Live view pooling
@@ -327,7 +350,10 @@ final class NotebookViewController: UIViewController {
     func releaseLiveView(for pageID: UUID) {
         guard let view = liveByPage[pageID] else { return }
         flushIfDirty(pageID: pageID, view: view)
-        if let image = view.canvas.drawing.previewImage() {
+        // Render the preview at the page's actual display rect (the canvas bounds),
+        // not the ink box — otherwise the cell stretches a tiny stroke to page size.
+        if !view.canvas.bounds.isEmpty,
+           let image = view.canvas.drawing.previewImage(pageRect: view.canvas.bounds) {
             previewCache.setPreview(image, for: pageID)
         }
         view.onDrawingChanged = nil
@@ -420,8 +446,13 @@ final class NotebookViewController: UIViewController {
     func previewImage(for pageID: UUID) -> UIImage? {
         if let cached = previewCache.preview(for: pageID) { return cached }
         let data = document.drawingData(for: pageID)
-        guard !data.isEmpty, let drawing = try? PKDrawing(data: data),
-              let image = drawing.previewImage() else { return nil }
+        guard !data.isEmpty, let drawing = try? PKDrawing(data: data) else { return nil }
+        // Render at the page's display rect so ink keeps its position/scale; rendering
+        // from the ink bounds and stretching to the cell distorts the drawing (Bug 2).
+        guard let index = document.manifest.pages.firstIndex(where: { $0.id == pageID })
+        else { return nil }
+        let pageRect = CGRect(origin: .zero, size: cellSize(forItemAt: index))
+        guard let image = drawing.previewImage(pageRect: pageRect) else { return nil }
         previewCache.setPreview(image, for: pageID)
         return image
     }
@@ -559,6 +590,17 @@ extension NotebookViewController: UICollectionViewDelegateFlowLayout {
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
         if collectionView === navigator { return CGSize(width: 54, height: 72) }
         return cellSize(forItemAt: indexPath.item)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, layout: UICollectionViewLayout,
+                        insetForSectionAt section: Int) -> UIEdgeInsets {
+        if collectionView === navigator {
+            return UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        }
+        // Center the (height-fitted, narrower) page horizontally in the collection.
+        let cellWidth = cellSize(forItemAt: 0).width
+        let side = max(pageMargin, (collectionView.bounds.width - cellWidth) / 2)
+        return UIEdgeInsets(top: 14, left: side, bottom: 14, right: side)
     }
 
     func collectionView(_ collectionView: UICollectionView,
@@ -782,6 +824,11 @@ extension NotebookViewController {
             (cell as? PageCell)?.liveView?.setDrawingPolicy(policy)
         }
     }
+
+    /// Turns hold-to-snap shape assistance on/off (P2-10). Off by default.
+    func setShapeSnapEnabled(_ enabled: Bool) {
+        shapeSnap.isEnabled = enabled
+    }
 }
 
 // MARK: - Autosave (X-10)
@@ -870,10 +917,13 @@ extension NotebookViewController {
 // MARK: - Drawing -> preview helper
 
 extension PKDrawing {
-    /// Rasterizes the drawing for an off-screen preview. Returns nil for an empty
-    /// drawing (bounds is empty -> image(from:scale:) would be zero-sized).
-    func previewImage() -> UIImage? {
-        guard !bounds.isEmpty else { return nil }
-        return image(from: bounds, scale: 0)
+    /// Rasterizes the drawing for an off-screen preview at the page's *display* rect
+    /// (the size the live canvas occupies), NOT the ink bounding box. Rendering from
+    /// `bounds` (the ink box) and then stretching that image to fill the page cell is
+    /// what made small strokes balloon to fill the page. Returns nil for an empty
+    /// drawing so a blank page just shows its paper.
+    func previewImage(pageRect: CGRect) -> UIImage? {
+        guard !bounds.isEmpty, pageRect.width > 0, pageRect.height > 0 else { return nil }
+        return image(from: pageRect, scale: 0)
     }
 }

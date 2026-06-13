@@ -1,6 +1,9 @@
 import SwiftUI
 import SketchLibrary
 
+/// Identifiable wrapper so a notebook id can drive `.fullScreenCover(item:)`.
+private struct OpenNotebookID: Identifiable { let id: UUID }
+
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
 
@@ -29,6 +32,12 @@ struct LibraryView: View {
             }
         }
         .task { await model.start() }
+        .fullScreenCover(item: Binding(
+            get: { model.openNotebookID.map(OpenNotebookID.init) },
+            set: { model.openNotebookID = $0?.id }
+        )) { item in
+            NavigationStack { NotebookView(notebookID: item.id) }
+        }
         .alert("Some notebooks need repair",
                isPresented: Binding(
                    get: { !model.damaged.isEmpty },

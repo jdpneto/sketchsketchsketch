@@ -142,6 +142,15 @@ final class SketchUITests: XCTestCase {
               .init(dx: 0.40, dy: 0.30), .init(dx: 0.20, dy: 0.20)])
         XCTAssertTrue(canvas.exists, "Canvas should survive erasing.")
 
+        // Draw a fresh stroke AFTER erasing so the page is guaranteed to hold ink
+        // before the close/reopen round-trip (the erase above may have removed every
+        // earlier stroke). This makes the persistence assertion meaningful.
+        app.buttons["tool-fountain"].tap()
+        draw([.init(dx: 0.22, dy: 0.18), .init(dx: 0.40, dy: 0.26),
+              .init(dx: 0.58, dy: 0.20), .init(dx: 0.74, dy: 0.28)])
+        XCTAssertEqual(canvas.value as? String, "hasInk",
+                       "The page should hold ink after the post-erase stroke.")
+
         // Add a page. The controller appends a blank page and scrolls to it, so the
         // visible canvas becomes the new empty page. We read the "Page n of N" pill
         // (robust against undo-button flakiness) to verify the page count grows.
