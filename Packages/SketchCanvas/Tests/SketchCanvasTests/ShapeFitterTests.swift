@@ -78,4 +78,24 @@ final class ShapeFitterTests: XCTestCase {
         // Three sharp corners — has corners, so it is not a smooth ellipse.
         XCTAssertNil(fitter.ellipseCandidate(TestStrokes.jitteredTriangle))
     }
+
+    // MARK: - Triangle
+
+    func testJitteredTriangleFitsTriangle() {
+        guard case let .triangle(verts)? = fitter.fit(points: TestStrokes.jitteredTriangle) else {
+            return XCTFail("expected a triangle")
+        }
+        XCTAssertEqual(verts.count, 3)
+        // The three recovered vertices are near the apex and the two base corners.
+        func near(_ target: CGPoint) -> Bool {
+            verts.contains { hypot($0.x - target.x, $0.y - target.y) < 18 }
+        }
+        XCTAssertTrue(near(CGPoint(x: 100, y: 0)))    // apex
+        XCTAssertTrue(near(CGPoint(x: 0, y: 180)))    // bottom-left
+        XCTAssertTrue(near(CGPoint(x: 200, y: 180)))  // bottom-right
+    }
+
+    func testTriangleCandidateRejectsFourCorners() {
+        XCTAssertNil(fitter.triangleCandidate(TestStrokes.jitteredSquare))
+    }
 }
