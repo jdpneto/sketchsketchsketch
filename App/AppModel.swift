@@ -20,6 +20,7 @@ enum SidebarItem: Hashable {
 final class AppModel {
     let store: LibraryStore
     private(set) var indexStorageFellBack = false
+    let root: URL
 
     var selection: SidebarItem? = .folder("")
     var rootFolders: [FolderInfo] = []
@@ -32,6 +33,7 @@ final class AppModel {
         let appSupport = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let root = appSupport.appendingPathComponent("SketchSketchSketch", isDirectory: true)
+        self.root = root
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let indexURL = root.appendingPathComponent("index.sqlite")
         let schema = Schema([NotebookRecord.self, FolderRecord.self])
@@ -78,5 +80,11 @@ final class AppModel {
     func refreshSidebar() async {
         rootFolders = (try? await store.folders(in: "")) ?? []
         allTags = (try? await store.allTags()) ?? []
+    }
+
+    /// App-global tool settings file (`Application Support/SketchSketchSketch/tools.json`).
+    /// Pens/eraser follow the user across notebooks (P2-03).
+    var toolSettingsURL: URL {
+        root.appendingPathComponent("tools.json")
     }
 }
