@@ -168,33 +168,27 @@ final class SketchUITests: XCTestCase {
                       "Page view should survive adding a page.")
 
         // Undo / redo: exercise the notebook-level undo manager and assert it
-        // actually reverses the add-page (page count returns to its prior value),
-        // then redo re-adds it.
+        // actually reverses the add-page (page count returns to its prior value).
         //
-        // KNOWN BUG (P2-09 / X-13): the notebook UndoManager is non-functional from
-        // the toolbar buttons AND the ⌘Z key command — undo() reverses neither
-        // PencilKit strokes nor page operations, and the redo button never enables.
-        // Verified at runtime: after `addPage` the pill reads "Page 1 of 2"; after
-        // tapping Undo it STAYS "Page 1 of 2" (expected "Page 1 of 1"), and the
-        // earlier scribble likewise survives undo. See the task report for the
-        // diagnosis. The assertion below is correct and intentionally surfaces the
-        // bug; it is wrapped in `XCTExpectFailure` so the suite stays green and
-        // flips red automatically the moment undo is fixed.
+        // FIXED (P2-09 / X-13): the notebook UndoManager now reverses page ops (and
+        // PencilKit strokes) from the toolbar button. The fix closes any dangling
+        // `groupsByEvent` group before `undo()` so it fires deterministically rather
+        // than being a no-op when invoked within the same run-loop turn as the edit.
+        // Hard assertion: after Add Page the pill reads "Page 1 of 2"; tapping Undo
+        // returns it to "Page 1 of 1".
         let undo = app.buttons["undoButton"]
         XCTAssertTrue(undo.waitForExistence(timeout: 5), "undoButton should exist.")
         XCTAssertTrue(app.buttons["redoButton"].waitForExistence(timeout: 5),
                       "redoButton should exist.")
         let pageLabelAfterAdd = pageLabel()
-        XCTExpectFailure("Notebook undo is broken: undo() does not reverse the "
-                       + "add-page (page count stays at 2). Tracked as a P2-09/X-13 bug.",
-                         strict: false) {
-            undo.tap()
-            let undoneReversed = expectation(
-                for: NSPredicate(format: "NOT (label == %@)", pageLabelAfterAdd),
-                evaluatedWith: app.staticTexts
-                    .matching(NSPredicate(format: "label BEGINSWITH 'Page '")).firstMatch)
-            wait(for: [undoneReversed], timeout: 6)
-        }
+        XCTAssertEqual(pageLabelAfterAdd, "Page 1 of 2",
+                       "After Add Page the indicator should read 'Page 1 of 2'.")
+        undo.tap()
+        let undoneReversed = expectation(
+            for: NSPredicate(format: "label == %@", "Page 1 of 1"),
+            evaluatedWith: app.staticTexts
+                .matching(NSPredicate(format: "label BEGINSWITH 'Page '")).firstMatch)
+        wait(for: [undoneReversed], timeout: 6)
 
         // Navigate back to the library (should trigger save + close on disappear).
         // The pushed page view lives in the detail column's NavigationStack, whose
@@ -210,26 +204,20 @@ final class SketchUITests: XCTestCase {
 
         // The first page should still have ink after a full close/open round-trip.
         //
-        // KNOWN BUG (P2-13 / X-10): reopening the same notebook in-session fails.
-        // The page view shows "Can't open this notebook" (NotebookView.loadError) —
-        // navigating back via the NavigationStack pop does not reliably hit
-        // `flushAndClose()` (the `viewDidDisappear` guard `isMovingFromParent ||
-        // isBeingDismissed` isn't satisfied for a SwiftUI-hosted controller), so the
-        // first `SketchbookDocument` stays open and unsaved; the second `open()`
-        // then fails. The persistence assertion below is correct and surfaces the
-        // bug; it is wrapped in `XCTExpectFailure` to keep the suite green until the
-        // close/reopen lifecycle is fixed.
-        XCTExpectFailure("Reopen is broken: the second open shows "
-                       + "'Can't open this notebook'; the page canvas never reappears "
-                       + "and ink can't be confirmed persisted. P2-13/X-10 bug.",
-                         strict: false) {
-            let reopenedCanvas = app.otherElements["pageCanvas"].firstMatch
-            XCTAssertTrue(reopenedCanvas.waitForExistence(timeout: 10),
-                          "Page canvas should reappear after reopening.")
-            let inkPersisted = NSPredicate(format: "value == %@", "hasInk")
-            wait(for: [expectation(for: inkPersisted, evaluatedWith: reopenedCanvas)],
-                 timeout: 10)
-        }
+        // FIXED (P2-13 / X-10): reopening the same notebook in-session now succeeds.
+        // Navigating back via the NavigationStack pop does NOT satisfy
+        // `viewDidDisappear`'s `isMovingFromParent || isBeingDismissed` guard for the
+        // representable-hosted controller, so the document was never closed and the
+        // second `open()` could fail. The fix closes the document from
+        // `NotebookHostView.dismantleUIViewController` (the reliable representable
+        // teardown hook), so the page canvas reappears and the persisted ink shows.
+        // Hard assertion.
+        let reopenedCanvas = app.otherElements["pageCanvas"].firstMatch
+        XCTAssertTrue(reopenedCanvas.waitForExistence(timeout: 10),
+                      "Page canvas should reappear after reopening.")
+        let inkPersisted = NSPredicate(format: "value == %@", "hasInk")
+        wait(for: [expectation(for: inkPersisted, evaluatedWith: reopenedCanvas)],
+             timeout: 10)
     }
 
     func testLaunchPerformance() {

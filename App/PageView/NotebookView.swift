@@ -80,4 +80,16 @@ struct NotebookHostView: UIViewControllerRepresentable {
         // The controller is owned by SwiftUI @State for the lifetime of the view;
         // nothing to push on update.
     }
+
+    /// Reliable teardown for the representable. SwiftUI calls this when the hosted
+    /// controller is permanently removed — including a `NavigationStack` pop (Back),
+    /// which does NOT trigger `viewDidDisappear`'s `isMovingFromParent` /
+    /// `isBeingDismissed` guard. Flushing + closing here guarantees the document is
+    /// released so the SAME notebook can be reopened in-session (P2-13 / X-10).
+    /// `flushAndClose()` is idempotent, so closing here and (when applicable) in
+    /// `viewDidDisappear` is safe.
+    static func dismantleUIViewController(_ controller: NotebookViewController,
+                                          coordinator: Void) {
+        controller.flushAndClose()
+    }
 }

@@ -83,6 +83,13 @@ final class NotebookViewController: UIViewController {
     var infiniteNextPageEnabled = true
     /// Guards against re-appending while one auto-append is already in flight.
     private var isAutoAppending = false
+
+    /// True once `flushAndClose()` has run, so the multiple teardown hooks
+    /// (`viewDidDisappear`, `NotebookHostView.dismantleUIViewController`) close the
+    /// document exactly once. `UIDocument.close` on an already-closed document is
+    /// undefined, so this guard plus the `documentState` check in `flushAndClose`
+    /// prevents a double-close.
+    private var didFlushAndClose = false
     /// Last integer visible page index reflected in the navigator highlight; used to
     /// refresh the strip only when the visible page actually changes during a scroll.
     private var lastIndicatedPage = -1
@@ -199,13 +206,27 @@ final class NotebookViewController: UIViewController {
     /// Toolbar-button + key-command undo. The shared manager is the same one the
     /// three-finger system gesture targets, so all three paths stay in sync.
     @objc func performUndo() {
+        closeOpenUndoGroup()
         if notebookUndoManager.canUndo { notebookUndoManager.undo() }
         refreshUndoToolbarState()
     }
 
     @objc func performRedo() {
+        closeOpenUndoGroup()
         if notebookUndoManager.canRedo { notebookUndoManager.redo() }
         refreshUndoToolbarState()
+    }
+
+    /// `groupsByEvent` opens a top-level group on the first registration in a
+    /// run-loop turn and relies on the run loop to close it at the turn's end. If
+    /// undo/redo is invoked *within that same turn* — before the run loop returns to
+    /// the manager's close observer — the group is still open and `undo()`/`redo()`
+    /// is a silent no-op (the symptom behind P2-09/X-13). Closing the dangling group
+    /// here makes undo/redo fire deterministically regardless of run-loop timing.
+    private func closeOpenUndoGroup() {
+        guard notebookUndoManager.groupsByEvent,
+              notebookUndoManager.groupingLevel > 0 else { return }
+        notebookUndoManager.endUndoGrouping()
     }
 
     @objc private func undoStateDidChange() { refreshUndoToolbarState() }
@@ -823,9 +844,24 @@ extension NotebookViewController {
     }
 
     /// The notebook is leaving the screen (back-navigation / dismissal): flush,
-    /// save, and close the document so the package's file coordination is
-    /// released for the next opener.
+    /// save, and close the document so the package's file coordination is released
+    /// for the next opener. Idempotent — safe to call from several teardown hooks.
+    ///
+    /// Back-navigation via a SwiftUI `NavigationStack` pop does NOT set
+    /// `isMovingFromParent` / `isBeingDismissed` on the representable-hosted
+    /// controller, so `viewDidDisappear`'s guard never fires for the pop. The
+    /// reliable hook is `NotebookHostView.dismantleUIViewController` (called when
+    /// the representable is torn down); both paths funnel here, guarded so the
+    /// document is closed once.
     func flushAndClose() {
+        guard !didFlushAndClose else { return }
+        // Don't close a document that isn't open (e.g. open failed): closing a
+        // `.closed`/never-opened document is a no-op at best and can mis-fire.
+        guard !document.documentState.contains(.closed) else {
+            didFlushAndClose = true
+            return
+        }
+        didFlushAndClose = true
         autosave.flushAll()
         document.close { _ in }
     }
