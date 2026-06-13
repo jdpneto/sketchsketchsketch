@@ -20,6 +20,9 @@ final class NotebookViewController: UIViewController {
     override var undoManager: UndoManager? { notebookUndoManager }
     override var canBecomeFirstResponder: Bool { true }
 
+    /// Hold-to-snap shape assistance shared across every live page (P2-10).
+    private let shapeSnap = ShapeSnapController()
+
     private let previewCache = PagePreviewCache()
 
     /// Pool of reusable live page views. Only visible pages hold one; the pool
@@ -235,6 +238,12 @@ final class NotebookViewController: UIViewController {
         pageCanvas.apply(tool: tools.currentTool)
         pageCanvas.setDrawingPolicy(.anyInput)
         pageCanvas.setSharedUndoManager(notebookUndoManager)
+        // Hold-to-snap: feed each finished stroke to the shape snapper (P2-10).
+        pageCanvas.onStrokeEnded = { [weak self, weak pageCanvas] in
+            guard let self, let pageCanvas else { return }
+            self.shapeSnap.handleStrokeEnded(on: pageCanvas.canvas,
+                                             undoManager: self.notebookUndoManager)
+        }
         // Page-scoped zoom coordination (P2-08): while this page is magnified,
         // disable the outer collection's vertical scrolling so the canvas's own
         // scroll view handles panning within the zoomed page.
