@@ -137,11 +137,76 @@ final class NotebookViewController: UIViewController {
                 Task { @MainActor in self?.applyCurrentToolToVisibleCanvases() }
             }
             .store(in: &cancellables)
+
+        // Configure the shared notebook-level undo manager (P2-09, X-13).
+        // levelsOfUndo = 0 means unlimited depth (X-13 deep undo requirement).
+        notebookUndoManager.levelsOfUndo = 0
+        notebookUndoManager.groupsByEvent = true
+        // Selector-based observers are main-actor-safe: NotificationCenter delivers
+        // them on the posting thread, and since UndoManager posts on the main thread,
+        // `undoStateDidChange` always runs on the main actor (no hop needed).
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(undoStateDidChange),
+            name: .NSUndoManagerDidCloseUndoGroup, object: notebookUndoManager)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(undoStateDidChange),
+            name: .NSUndoManagerDidUndoChange, object: notebookUndoManager)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(undoStateDidChange),
+            name: .NSUndoManagerDidRedoChange, object: notebookUndoManager)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         becomeFirstResponder()
+        refreshUndoToolbarState()   // <- appended in Task 25
+    }
+
+    // MARK: - Undo / redo (P2-09, X-13)
+
+    /// Toolbar-button + key-command undo. The shared manager is the same one the
+    /// three-finger system gesture targets, so all three paths stay in sync.
+    @objc func performUndo() {
+        if notebookUndoManager.canUndo { notebookUndoManager.undo() }
+        refreshUndoToolbarState()
+    }
+
+    @objc func performRedo() {
+        if notebookUndoManager.canRedo { notebookUndoManager.redo() }
+        refreshUndoToolbarState()
+    }
+
+    @objc private func undoStateDidChange() { refreshUndoToolbarState() }
+
+    /// Pushes the manager's current can-undo / can-redo into the SwiftUI toolbar.
+    /// `onUndoStateChanged` is set by `NotebookView` when it builds the toolbar.
+    func refreshUndoToolbarState() {
+        onUndoStateChanged?(notebookUndoManager.canUndo, notebookUndoManager.canRedo)
+    }
+
+    var onUndoStateChanged: ((Bool, Bool) -> Void)?
+
+    // `canBecomeFirstResponder` is already overridden to `true` in Task 22 (needed
+    // for key commands + the 3-finger gestures).
+
+    override var keyCommands: [UIKeyCommand]? {
+        let undo = UIKeyCommand(input: "z", modifierFlags: .command,
+                                action: #selector(performUndo))
+        undo.title = "Undo"
+        let redo = UIKeyCommand(input: "z", modifierFlags: [.command, .shift],
+                                action: #selector(performRedo))
+        redo.title = "Redo"
+        if #available(iOS 15.0, *) {
+            undo.wantsPriorityOverSystemBehavior = true
+            redo.wantsPriorityOverSystemBehavior = true
+        }
+        return [undo, redo]
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(performUndo) { return notebookUndoManager.canUndo }
+        if action == #selector(performRedo) { return notebookUndoManager.canRedo }
+        return super.canPerformAction(action, withSender: sender)
     }
 
     // MARK: - Page geometry
