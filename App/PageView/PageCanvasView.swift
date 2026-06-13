@@ -1,0 +1,114 @@
+import UIKit
+import PencilKit
+import SketchbookFormat
+
+/// A `PKCanvasView` whose `undoManager` can be redirected to a shared,
+/// notebook-level `UndoManager` so interactive strokes across every page feed
+/// one deep undo history (P2-09). When no shared manager is set it falls back to
+/// the responder chain's manager (default PencilKit behavior).
+@MainActor
+final class SharedUndoCanvasView: PKCanvasView {
+    var sharedUndoManager: UndoManager?
+    override var undoManager: UndoManager? { sharedUndoManager ?? super.undoManager }
+}
+
+/// One editable page: a transparent `PKCanvasView` over a `PaperBackgroundView`.
+/// The paper renders the template (P2-12); the canvas holds the ink. Drawing
+/// changes are reported on every change (the Task 30 coordinator debounces) so
+/// the document can autosave that page, and stroke-end is reported for
+/// hold-to-snap shape detection (P2-10).
+@MainActor
+final class PageCanvasView: UIView {
+    let canvas: PKCanvasView
+    private let background: PaperBackgroundView
+    private let typedCanvas: SharedUndoCanvasView
+
+    /// Fires on every change; debounced by the autosave coordinator (Task 30).
+    var onDrawingChanged: ((Data) -> Void)?
+    /// Fires synchronously when the user lifts the pencil at a stroke's end.
+    var onStrokeEnded: (() -> Void)?
+
+    init(paper: PaperSpec) {
+        let bg = PaperBackgroundView(paper: paper)
+        let cv = SharedUndoCanvasView(frame: CGRect(origin: .zero, size: paper.renderSize))
+        self.background = bg
+        self.typedCanvas = cv
+        self.canvas = cv
+        super.init(frame: CGRect(origin: .zero, size: paper.renderSize))
+
+        cv.backgroundColor = .clear
+        cv.isOpaque = false
+        // Per-page zoom config lives here; the outer scroll/zoom is coordinated in
+        // Task 23. PKCanvasView is itself a UIScrollView.
+        cv.minimumZoomScale = 1
+        cv.maximumZoomScale = 6
+        cv.drawingPolicy = .pencilOnly
+        cv.delegate = self
+
+        addSubview(bg)
+        addSubview(cv)
+
+        isAccessibilityElement = true
+        accessibilityIdentifier = "pageCanvas"
+    }
+
+    /// Pooled/recycled construction default (cells dequeue then `configure`).
+    convenience init() {
+        self.init(paper: PaperSpec(template: .blank, customRef: nil, size: .a4, orientation: .portrait))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        background.frame = bounds
+        canvas.frame = bounds
+    }
+
+    /// Sets the paper template, custom image, and initial ink for this page.
+    /// A corrupt `.drawing` leaves the page blank-but-editable (Spec §12) without
+    /// throwing — the bytes are preserved on disk because we never write back what
+    /// we failed to read.
+    func configure(paper: PaperSpec, customImage: UIImage?, drawingData: Data) {
+        background.paper = paper
+        background.customImage = customImage
+        canvas.drawing = (try? PKDrawing(data: drawingData)) ?? PKDrawing()
+        publishInkAccessibility()
+    }
+
+    func apply(tool: PKTool) {
+        canvas.tool = tool
+    }
+
+    func setDrawingPolicy(_ policy: PKCanvasViewDrawingPolicy) {
+        canvas.drawingPolicy = policy
+    }
+
+    /// Redirect this page's undo registrations to the shared notebook manager.
+    func setSharedUndoManager(_ manager: UndoManager) {
+        typedCanvas.sharedUndoManager = manager
+    }
+
+    /// Re-skins the paper behind the ink without touching the drawing (P2-12).
+    func updatePaper(_ paper: PaperSpec, customImage: UIImage?) {
+        background.paper = paper
+        background.customImage = customImage
+    }
+
+    /// Reflects whether the page currently holds ink, for UI tests / VoiceOver.
+    func publishInkAccessibility() {
+        accessibilityValue = canvas.drawing.bounds.isEmpty ? "empty" : "hasInk"
+    }
+}
+
+extension PageCanvasView: PKCanvasViewDelegate {
+    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        onDrawingChanged?(canvas.drawing.dataRepresentation())
+        publishInkAccessibility()
+    }
+
+    func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
+        onStrokeEnded?()
+    }
+}
