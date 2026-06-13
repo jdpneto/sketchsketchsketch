@@ -74,7 +74,7 @@ final class NotebookViewController: UIViewController {
     }()
 
     /// Backing store for the pencil-only drawing policy flag (P2-05).
-    var _pencilOnly = false
+    private var _pencilOnly = false
 
     /// Whether infinite-next-page auto-append is on (default on, spec §3).
     var infiniteNextPageEnabled = true
@@ -717,6 +717,7 @@ extension NotebookViewController {
     /// Re-applies the page's paper to its live cell's `PaperBackgroundView` (Task 16)
     /// and invalidates the off-screen preview so it regenerates with the new paper.
     private func refreshPaperBackground(forPageAt index: Int) {
+        guard document.manifest.pages.indices.contains(index) else { return }
         let spec = document.paperSpec(forPageAt: index)
         let pageID = document.manifest.pages[index].id
         previewCache.invalidate(pageID)
