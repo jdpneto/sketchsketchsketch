@@ -98,4 +98,38 @@ final class ShapeFitterTests: XCTestCase {
     func testTriangleCandidateRejectsFourCorners() {
         XCTAssertNil(fitter.triangleCandidate(TestStrokes.jitteredSquare))
     }
+
+    // MARK: - Arrow
+
+    func testArrowFitsArrow() {
+        guard case let .arrow(from, to)? = fitter.fit(points: TestStrokes.arrow) else {
+            return XCTFail("expected an arrow")
+        }
+        XCTAssertEqual(from.x, 0, accuracy: 8)
+        XCTAssertEqual(from.y, 0, accuracy: 8)
+        // The tip lands at the shaft end nearest the head. Resampling places the
+        // split slightly inside the head, so the projected tip is ~189–200 in x.
+        XCTAssertGreaterThan(to.x, 180)          // clearly past the shaft midpoint, near the head
+        XCTAssertEqual(to.y, 0, accuracy: 8)
+        XCTAssertGreaterThan(to.x, from.x)       // points from tail toward the head
+    }
+
+    func testPlainLineNeverBecomesArrow() {
+        // The noisy line has no deviating head — it must classify as .line, not .arrow.
+        if case .arrow? = fitter.fit(points: TestStrokes.noisyLine) {
+            XCTFail("a plain line must not snap to an arrow")
+        }
+        guard case .line? = fitter.fit(points: TestStrokes.noisyLine) else {
+            return XCTFail("expected a line")
+        }
+    }
+
+    func testScribbleReturnsNil() {
+        // Chaotic open stroke: not a clean line, not closed, no arrow head => no snap.
+        XCTAssertNil(fitter.fit(points: TestStrokes.scribble))
+    }
+
+    func testArrowCandidateRejectsClosedShape() {
+        XCTAssertNil(fitter.arrowCandidate(TestStrokes.jitteredSquare))
+    }
 }
