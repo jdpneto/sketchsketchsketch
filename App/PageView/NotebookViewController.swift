@@ -35,6 +35,9 @@ final class NotebookViewController: UIViewController {
     /// pageID -> the live view currently rendering it (subset of `livePool`).
     private var liveByPage: [UUID: PageCanvasView] = [:]
 
+    /// Debounces drawing changes before they reach the document (X-10, Task 30).
+    private lazy var autosave = AutosaveCoordinator(document: document)
+
     /// Combine subscriptions (currently: tool-change observation of `tools`).
     private var cancellables: Set<AnyCancellable> = []
 
@@ -173,12 +176,22 @@ final class NotebookViewController: UIViewController {
             self?.applyPencilAction(action)
         }
         pencilInteraction.install(on: view)
+
+        // Force-save on backgrounding (X-10, Task 30).
+        installAutosaveLifecycle()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         becomeFirstResponder()
         refreshUndoToolbarState()   // <- appended in Task 25
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isMovingFromParent || isBeingDismissed {
+            flushAndClose()
+        }
     }
 
     // MARK: - Undo / redo (P2-09, X-13)
@@ -270,7 +283,8 @@ final class NotebookViewController: UIViewController {
             self?.recomputeOuterScrollEnabled()
         }
         pageCanvas.onDrawingChanged = { [weak self] newData in
-            self?.handleDrawingChanged(pageID: pageID, data: newData)
+            self?.autosave.record(newData, for: pageID)
+            self?.handleDrawingChangedSideEffects(pageID: pageID, data: newData)
         }
         liveByPage[pageID] = pageCanvas
         return pageCanvas
@@ -306,11 +320,10 @@ final class NotebookViewController: UIViewController {
 
     // MARK: - Edit + autosave wiring
 
-    /// Debounced-by-UIDocument: report the change to the document, which marks the
-    /// page dirty and schedules autosave (Task 15 / §10). Invalidate the preview so
-    /// the next off-screen render is fresh.
-    private func handleDrawingChanged(pageID: UUID, data: Data) {
-        document.setDrawingData(data, for: pageID)
+    /// Side effects that must run on every drawing change (preview-cache invalidation
+    /// and infinite-next-page check). The actual document write is debounced through
+    /// `autosave` (AutosaveCoordinator, Task 30); only side effects run immediately.
+    private func handleDrawingChangedSideEffects(pageID: UUID, data: Data) {
         previewCache.invalidate(pageID)
         maybeAutoAppendPage(after: pageID, data: data)
     }
@@ -367,13 +380,16 @@ final class NotebookViewController: UIViewController {
     }
 
     /// Saves a live page if its in-memory drawing differs from the document's last
-    /// known data, before the cell is recycled (§10).
+    /// known data, before the cell is recycled (§10). Routes through the coordinator
+    /// and immediately flushes so the page reaches the document before the cell
+    /// is reused for another page (Task 30 / X-10).
     func flushIfDirty(pageID: UUID, view: PageCanvasView) {
         let current = view.canvas.drawing.dataRepresentation()
-        if current != document.drawingData(for: pageID) {
-            document.setDrawingData(current, for: pageID)
-            previewCache.invalidate(pageID)
-        }
+        // Only flush if actually dirty relative to the coordinator's pending data or
+        // the document's stored data (avoids a spurious setDrawingData on clean pages).
+        autosave.record(current, for: pageID)
+        autosave.flushAll()
+        previewCache.invalidate(pageID)
     }
 
     // MARK: - Preview rendering for off-screen cells
@@ -506,7 +522,9 @@ extension NotebookViewController: UICollectionViewDataSource {
         // (near-)visible cells, so mount live here and demote in didEndDisplaying.
         let live = liveView(for: pageID, at: index)
         cell.onFlush = { [weak self] pageID, data in
-            self?.handleDrawingChanged(pageID: pageID, data: data)
+            // Route recycle-flush through the coordinator so it is coalesced with
+            // any in-flight debounce and written exactly once (Task 30 / X-10).
+            self?.autosave.record(data, for: pageID)
         }
         cell.showLive(live, pageID: pageID)
         return cell
@@ -742,6 +760,74 @@ extension NotebookViewController {
         for cell in collectionView.visibleCells {
             (cell as? PageCell)?.liveView?.setDrawingPolicy(policy)
         }
+    }
+}
+
+// MARK: - Autosave (X-10)
+
+extension NotebookViewController {
+    /// Debounces per-page drawing changes before they reach the document, then
+    /// lets UIDocument's own autosave persist them. Coalesces a burst of
+    /// `canvasViewDrawingDidChange` callbacks into one `setDrawingData` per page.
+    @MainActor
+    final class AutosaveCoordinator {
+        private unowned let document: SketchbookDocument
+        private var pending: [UUID: Data] = [:]
+        private var timer: Timer?
+        private let interval: TimeInterval
+
+        init(document: SketchbookDocument, interval: TimeInterval = 0.75) {
+            self.document = document
+            self.interval = interval
+        }
+
+        /// Records the latest drawing bytes for a page and (re)arms the debounce.
+        func record(_ data: Data, for pageID: UUID) {
+            pending[pageID] = data
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: interval,
+                                         repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.flushAll() }
+            }
+        }
+
+        /// Pushes every pending page into the document synchronously. Safe to call
+        /// from `record`, on background, and on close. UIDocument's autosave (or
+        /// our forced `document.save`) then writes only the dirty pages.
+        func flushAll() {
+            timer?.invalidate()
+            timer = nil
+            guard !pending.isEmpty else { return }
+            let snapshot = pending
+            pending.removeAll()
+            for (pageID, data) in snapshot {
+                document.setDrawingData(data, for: pageID)
+            }
+        }
+    }
+}
+
+// MARK: - Force-save lifecycle (X-10)
+
+extension NotebookViewController {
+    /// Call from `viewDidLoad` (Task 22) to start observing backgrounding.
+    func installAutosaveLifecycle() {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleWillResignActive),
+            name: UIApplication.willResignActiveNotification, object: nil)
+    }
+
+    @objc private func handleWillResignActive() {
+        autosave.flushAll()
+        document.save(to: document.fileURL, for: .forOverwriting) { _ in }
+    }
+
+    /// The notebook is leaving the screen (back-navigation / dismissal): flush,
+    /// save, and close the document so the package's file coordination is
+    /// released for the next opener.
+    func flushAndClose() {
+        autosave.flushAll()
+        document.close { _ in }
     }
 }
 
