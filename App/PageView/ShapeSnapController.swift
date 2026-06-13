@@ -11,6 +11,9 @@ import SketchCanvas
 @MainActor
 final class ShapeSnapController {
     private let fitter: ShapeFitter
+    /// Master switch (P2-10). OFF by default: the recognizer is conservative but
+    /// still misfires on real handwriting, so it is opt-in via the toolbar control.
+    var isEnabled = false
     /// Hold this long after a stroke ends before attempting a snap.
     var holdDelay: TimeInterval = 0.45
     /// How finely we sample the candidate stroke's path, in points.
@@ -27,6 +30,8 @@ final class ShapeSnapController {
     /// snapped. A new stroke before the timer fires cancels the pending snap.
     func handleStrokeEnded(on canvas: PKCanvasView, undoManager: UndoManager) {
         pendingTimer?.invalidate()
+        pendingTimer = nil
+        guard isEnabled else { return }
         pendingTimer = Timer.scheduledTimer(withTimeInterval: holdDelay, repeats: false) {
             [weak self, weak canvas, weak undoManager] _ in
             MainActor.assumeIsolated {

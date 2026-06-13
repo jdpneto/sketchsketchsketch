@@ -26,6 +26,10 @@ final class AppModel {
     var rootFolders: [FolderInfo] = []
     var allTags: [String] = []
     var damaged: [DamagedPackage] = []
+    /// The notebook currently presented full-screen (nil = library showing).
+    /// Opening a notebook goes full-screen rather than into the split-view detail,
+    /// so the page gets the whole window and the sidebar can't overlap it.
+    var openNotebookID: UUID?
 
     private var started = false
 

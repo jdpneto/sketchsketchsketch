@@ -12,6 +12,8 @@ struct ToolbarView: View {
     let onUndo: () -> Void
     let onRedo: () -> Void
     @Binding var pencilOnly: Bool
+    /// Hold-to-snap shape assistance on/off (P2-10). Off by default.
+    @Binding var shapeSnapEnabled: Bool
     /// Driven by the controller (e.g. Pencil double-tap → show palette); when set
     /// true, opens the selected tool's settings popover, then resets to false.
     @Binding var showColorPalette: Bool
@@ -30,6 +32,7 @@ struct ToolbarView: View {
             Divider().frame(height: 28)
             colorAndWidthGroup
             Spacer(minLength: 0)
+            shapeSnapToggle
             pencilOnlyToggle
         }
         .padding(.horizontal, 16)
@@ -180,6 +183,18 @@ struct ToolbarView: View {
         .toggleStyle(.button)
         .accessibilityLabel(pencilOnly ? "Pencil only drawing" : "Finger and pencil drawing")
         .accessibilityIdentifier("pencilOnlyToggle")
+    }
+
+    // MARK: - Shape snapping (P2-10) — opt-in
+
+    private var shapeSnapToggle: some View {
+        Toggle(isOn: $shapeSnapEnabled) {
+            Image(systemName: shapeSnapEnabled ? "scribble.variable" : "scribble")
+        }
+        .toggleStyle(.button)
+        .tint(shapeSnapEnabled ? .accentColor : .secondary)
+        .accessibilityLabel(shapeSnapEnabled ? "Shape snapping on" : "Shape snapping off")
+        .accessibilityIdentifier("shapeSnapToggle")
     }
 
     // MARK: - Settings popovers

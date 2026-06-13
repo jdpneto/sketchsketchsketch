@@ -42,7 +42,9 @@ struct FolderContentView: View {
                         }
                 }
                 ForEach(notebooks) { notebook in
-                    NavigationLink(value: notebook) {
+                    Button {
+                        model.openNotebookID = notebook.id   // open full-screen
+                    } label: {
                         NotebookCell(notebook: notebook)
                     }
                     .buttonStyle(.plain)
@@ -53,9 +55,6 @@ struct FolderContentView: View {
             .padding(20)
         }
         .navigationTitle(title)
-        .navigationDestination(for: NotebookInfo.self) { notebook in
-            NotebookView(notebookID: notebook.id)
-        }
         .searchable(text: $searchText, prompt: "Titles and tags")
         .toolbar {
             if mode == .folder {

@@ -7,11 +7,13 @@ import SketchbookFormat
 /// + add-page chrome around it. Replaces Phase 1's read-only `PagePlaceholderView`.
 struct NotebookView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     let notebookID: UUID
 
     @State private var vc: NotebookViewController?
     @State private var tools: ToolController?
     @State private var pencilOnly = false
+    @State private var shapeSnapEnabled = false
     @State private var canUndo = false
     @State private var canRedo = false
     @State private var showColorPalette = false
@@ -25,9 +27,11 @@ struct NotebookView: View {
                     .safeAreaInset(edge: .top) {
                         ToolbarView(tools: tools, canUndo: canUndo, canRedo: canRedo,
                                     onUndo: { vc.performUndo() }, onRedo: { vc.performRedo() },
-                                    pencilOnly: $pencilOnly, showColorPalette: $showColorPalette)
+                                    pencilOnly: $pencilOnly, shapeSnapEnabled: $shapeSnapEnabled,
+                                    showColorPalette: $showColorPalette)
                     }
                     .onChange(of: pencilOnly) { _, on in vc.setPencilOnly(on) }
+                    .onChange(of: shapeSnapEnabled) { _, on in vc.setShapeSnapEnabled(on) }
                     .toolbar {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button { vc.addPageAtEnd() } label: { Image(systemName: "plus.square.on.square") }
@@ -39,6 +43,18 @@ struct NotebookView: View {
                 ContentUnavailableView("Can't open this notebook", systemImage: "exclamationmark.triangle",
                                        description: Text("The notebook may be damaged or was created by a newer version of the app."))
             } else { ProgressView() }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // The page is presented full-screen (a cover), so it provides its own
+            // back/close affordance rather than relying on a navigation push.
+            ToolbarItem(placement: .topBarLeading) {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .accessibilityIdentifier("BackButton")
+                .accessibilityLabel("Library")
+            }
         }
         .task { await load() }
     }
@@ -53,8 +69,19 @@ struct NotebookView: View {
             // which Swift 6 `complete` concurrency rejects. The override runs its
             // completion on the main actor (`MainActor.assumeIsolated`), so this
             // continuation resumes on the main actor with `self`/`doc` intact.
-            let didOpen: Bool = await withCheckedContinuation { continuation in
-                doc.open { success in continuation.resume(returning: success) }
+            // Reopening the SAME notebook in-session can race the previous document's
+            // async `close` (its NSFileCoordination may not be released yet), so the
+            // first `open()` returns false. Retry a few times with a short backoff
+            // before surfacing the error (Bug 3 — P2-13/X-10).
+            var didOpen = false
+            for attempt in 0..<5 {
+                if attempt > 0 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)   // 0.25s
+                }
+                didOpen = await withCheckedContinuation { continuation in
+                    doc.open { success in continuation.resume(returning: success) }
+                }
+                if didOpen { break }
             }
             guard didOpen else { loadError = true; return }
             let tc = ToolController(settingsURL: model.toolSettingsURL)

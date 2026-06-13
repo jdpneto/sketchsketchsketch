@@ -15,8 +15,11 @@ DEVICE_ID="${DEVICE_ID:-840FD2D9-C301-51D6-9683-C09B106CE1C0}"
 gen() { xcodegen generate >/dev/null; }
 
 app_path() { # $1 = iphonesimulator|iphoneos
+  # Exclude Index.noindex/ — Xcode's indexing build leaves a stub .app there
+  # with no CFBundleIdentifier/executable, which fails `devicectl install`.
   find ~/Library/Developer/Xcode/DerivedData/SketchSketchSketch-* \
-    -name "$SCHEME.app" -path "*Debug-$1*" 2>/dev/null | head -1
+    -name "$SCHEME.app" -path "*Build/Products/Debug-$1*" \
+    -not -path "*Index.noindex*" 2>/dev/null | head -1
 }
 
 case "${1:-help}" in
