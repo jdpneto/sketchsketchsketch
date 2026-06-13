@@ -37,4 +37,21 @@ final class ShapeFitterTests: XCTestCase {
         XCTAssertNil(fitter.fit(points: []))
         XCTAssertNil(fitter.fit(points: [CGPoint(x: 1, y: 1)]))
     }
+
+    // MARK: - Rectangle
+
+    func testJitteredSquareFitsRectangle() {
+        guard case let .rectangle(rect)? = fitter.fit(points: TestStrokes.jitteredSquare) else {
+            return XCTFail("expected a rectangle")
+        }
+        XCTAssertEqual(rect.minX, 0, accuracy: 6)
+        XCTAssertEqual(rect.minY, 0, accuracy: 6)
+        XCTAssertEqual(rect.width, 200, accuracy: 8)
+        XCTAssertEqual(rect.height, 200, accuracy: 8)
+    }
+
+    func testRectangleCandidateRejectsOpenStroke() {
+        // The noisy line is open and has no 4 corners — not a rectangle.
+        XCTAssertNil(fitter.rectangleCandidate(TestStrokes.noisyLine))
+    }
 }

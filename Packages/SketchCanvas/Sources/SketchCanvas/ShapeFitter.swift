@@ -28,10 +28,19 @@ public struct ShapeFitter: Sendable {
     }
 
     /// Best-fit shape above threshold, or nil if the stroke should stay freehand.
-    /// (Extended task-by-task; for now: a straight line or nil.)
+    /// (Extended task-by-task; closed shapes checked before line so a rectangular
+    /// stroke is never misclassified as a line.)
     public func fit(points: [CGPoint]) -> FittedShape? {
         guard points.count >= 2 else { return nil }
         guard StrokeGeometry.pathLength(points) >= options.minPathLength else { return nil }
+
+        let closed = StrokeGeometry.isClosed(points, toleranceFraction: options.closedToleranceFraction)
+        let diagonal = Self.diagonal(of: points)
+
+        if closed, let (rect, residual) = rectangleCandidate(points),
+           residual <= options.shapeResidualTolerance * diagonal {
+            return rect
+        }
 
         if let (line, residual) = lineCandidate(points), residual <= options.lineResidualTolerance {
             return line
@@ -77,5 +86,35 @@ public struct ShapeFitter: Sendable {
         let tmin = ts.min() ?? 0, tmax = ts.max() ?? 0
         return (CGPoint(x: c.x + d.x * tmin, y: c.y + d.y * tmin),
                 CGPoint(x: c.x + d.x * tmax, y: c.y + d.y * tmax))
+    }
+
+    // MARK: - Rectangle
+
+    /// Axis-aligned rectangle from the bounding box, requiring four dominant
+    /// corners, paired with the average point-to-nearest-edge residual.
+    func rectangleCandidate(_ points: [CGPoint]) -> (FittedShape, CGFloat)? {
+        let corners = StrokeGeometry.dominantCorners(points, maxCorners: 6)
+        guard corners.count == 4 else { return nil }
+        let box = StrokeGeometry.boundingBox(points)
+        guard box.width > 0, box.height > 0 else { return nil }
+        let residual = points
+            .map { Self.distanceToRectEdges($0, box) }
+            .reduce(0, +) / CGFloat(points.count)
+        return (.rectangle(box), residual)
+    }
+
+    /// Distance from a point to the nearest of the four sides of `rect`.
+    static func distanceToRectEdges(_ p: CGPoint, _ rect: CGRect) -> CGFloat {
+        let dLeft = abs(p.x - rect.minX)
+        let dRight = abs(p.x - rect.maxX)
+        let dTop = abs(p.y - rect.minY)
+        let dBottom = abs(p.y - rect.maxY)
+        return min(min(dLeft, dRight), min(dTop, dBottom))
+    }
+
+    /// Bounding-box diagonal length, the normalization scale for shape residuals.
+    static func diagonal(of points: [CGPoint]) -> CGFloat {
+        let box = StrokeGeometry.boundingBox(points)
+        return hypot(box.width, box.height)
     }
 }
