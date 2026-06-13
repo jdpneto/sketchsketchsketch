@@ -70,6 +70,9 @@ final class NotebookViewController: UIViewController {
     var infiniteNextPageEnabled = true
     /// Guards against re-appending while one auto-append is already in flight.
     private var isAutoAppending = false
+    /// Last integer visible page index reflected in the navigator highlight; used to
+    /// refresh the strip only when the visible page actually changes during a scroll.
+    private var lastIndicatedPage = -1
 
     private(set) lazy var collectionView: UICollectionView = {
         let layout = UICollectionViewFlowLayout()
@@ -222,18 +225,52 @@ final class NotebookViewController: UIViewController {
     /// If `pageID` is the last page and ink reaches near its bottom, append a fresh
     /// blank page (spec §3, default on). A user-driven structural change, but it is
     /// undoable like any add (it registers undo through `insertPage`).
+    ///
+    /// This runs synchronously inside `canvasViewDrawingDidChange`, so inserting the
+    /// page here would land its `registerUndo` in the SAME undo group as PencilKit's
+    /// stroke undo (`groupsByEvent` coalesces a run-loop turn) — one ⌘Z would undo
+    /// both the stroke and the blank auto-page, and we'd also be mutating the
+    /// collection mid-drawing-callback. So we set the re-entrancy guard, then defer
+    /// the actual insert to the next run-loop turn (a fresh undo group), re-checking
+    /// the last-page/threshold condition there in case it changed in the meantime.
     private func maybeAutoAppendPage(after pageID: UUID, data: Data) {
         guard infiniteNextPageEnabled, !isAutoAppending else { return }
-        guard document.manifest.pages.last?.id == pageID else { return }
+        guard shouldAutoAppend(after: pageID, data: data) else { return }
+        // Hold the guard across the async boundary so a flurry of change callbacks
+        // can't schedule multiple appends before the deferred insert runs.
+        isAutoAppending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            defer { self.isAutoAppending = false }
+            // Re-validate against the freshest state: the page set or ink may have
+            // changed between scheduling and now (e.g. undo, delete, more drawing);
+            // only append if still due. `shouldAutoAppend` short-circuits on the
+            // last-page check, so reading live ink here is cheap and safe.
+            guard self.infiniteNextPageEnabled,
+                  self.shouldAutoAppend(after: pageID,
+                                        data: self.currentDrawingData(for: pageID))
+            else { return }
+            self.insertPage(at: nil)   // append + undo registration (own undo group)
+        }
+    }
+
+    /// True when `pageID` is the last page and its ink reaches within the bottom 10%.
+    private func shouldAutoAppend(after pageID: UUID, data: Data) -> Bool {
+        guard document.manifest.pages.last?.id == pageID else { return false }
         guard !data.isEmpty, let drawing = try? PKDrawing(data: data),
-              !drawing.bounds.isEmpty else { return }
+              !drawing.bounds.isEmpty else { return false }
         let pageHeight = document.paperSpec(forPageAt: document.manifest.pages.count - 1)
             .renderSize.height
         let bottomThreshold = pageHeight * 0.9   // within bottom 10%
-        guard drawing.bounds.maxY >= bottomThreshold else { return }
-        isAutoAppending = true
-        insertPage(at: nil)   // append + undo registration
-        isAutoAppending = false
+        return drawing.bounds.maxY >= bottomThreshold
+    }
+
+    /// Latest in-memory ink for a still-live page, else the document's stored data.
+    private func currentDrawingData(for pageID: UUID) -> Data {
+        if let view = liveByPage[pageID] {
+            return view.canvas.drawing.dataRepresentation()
+        }
+        return document.drawingData(for: pageID)
     }
 
     /// Saves a live page if its in-memory drawing differs from the document's last
@@ -425,7 +462,7 @@ extension NotebookViewController {
             ?? (document.manifest.pages.count - 1)
         reloadAfterPageChange(focus: insertedIndex)
         mgr.registerUndo(withTarget: self) { vc in
-            vc.removePage(id: newID, registerRedo: true)
+            vc.removePage(id: newID)
         }
         mgr.setActionName("Add Page")
     }
@@ -436,11 +473,11 @@ extension NotebookViewController {
         guard document.manifest.pages.count > 1,
               index < document.manifest.pages.count else { return }
         let pageID = document.manifest.pages[index].id
-        removePage(id: pageID, registerRedo: false)
+        removePage(id: pageID)
     }
 
     /// Deletes a page by id and registers the inverse (re-create) for undo.
-    private func removePage(id pageID: UUID, registerRedo: Bool) {
+    private func removePage(id pageID: UUID) {
         guard let index = document.manifest.pages.firstIndex(where: { $0.id == pageID }),
               document.manifest.pages.count > 1 else { return }
         // Capture enough to recreate on undo: position and (currently in-memory) ink.
@@ -449,8 +486,14 @@ extension NotebookViewController {
         let mgr = notebookUndoManager
 
         if let view = liveByPage[pageID] {
+            // Clear only the controller-owned hooks, mirroring `releaseLiveView`.
+            // Do NOT touch `canvas.delegate`: the view stays in `livePool` and is
+            // recycled by `dequeueLiveView()`. Its delegate is its own
+            // `PageCanvasView` (set once in init) and must remain intact, or a
+            // recycled-after-delete page would stop firing
+            // `canvasViewDrawingDidChange` -> `onDrawingChanged` -> autosave.
             view.onDrawingChanged = nil
-            view.canvas.delegate = nil
+            view.onZoomChanged = nil
             liveByPage[pageID] = nil
         }
         previewCache.invalidate(pageID)
@@ -462,7 +505,7 @@ extension NotebookViewController {
             vc.document.setDrawingData(restoredData, for: recreatedID)
             vc.reloadAfterPageChange(focus: restoreIndex)
             vc.notebookUndoManager.registerUndo(withTarget: vc) { vc2 in
-                vc2.removePage(id: recreatedID, registerRedo: true)
+                vc2.removePage(id: recreatedID)
             }
         }
         mgr.setActionName("Delete Page")
@@ -487,6 +530,15 @@ extension NotebookViewController {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === collectionView else { return }
         updatePageIndicator()
+        // Keep the navigator highlight in sync while scrolling, but cheaply: only
+        // when the integer visible page actually changes and the strip is on screen.
+        let page = visiblePageIndex
+        if page != lastIndicatedPage {
+            lastIndicatedPage = page
+            if !navigator.isHidden {
+                navigator.reloadItems(at: navigator.indexPathsForVisibleItems)
+            }
+        }
     }
 }
 
