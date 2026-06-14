@@ -103,9 +103,9 @@ final class SketchUITests: XCTestCase {
                            thenDragTo: canvas.coordinate(withNormalizedOffset: points[i + 1]))
             }
         }
-        // Keep strokes in the top third of the (very tall) page: ink reaching the
-        // bottom 10% would trigger the "infinite next page" auto-append (spec §3),
-        // adding a page non-deterministically and confusing the page-count checks.
+        // Keep strokes in the top third of the (very tall) page — tidy and away from
+        // any chrome. (Auto-append is disabled this session, so it no longer matters for
+        // page-count determinism, but it keeps the strokes clearly on the page.)
         let strokeA: [CGVector] = [.init(dx: 0.20, dy: 0.20), .init(dx: 0.35, dy: 0.32),
                                    .init(dx: 0.50, dy: 0.24), .init(dx: 0.70, dy: 0.34)]
         let strokeB: [CGVector] = [.init(dx: 0.25, dy: 0.30), .init(dx: 0.45, dy: 0.22),
@@ -227,6 +227,103 @@ final class SketchUITests: XCTestCase {
         let inkPersisted = NSPredicate(format: "value == %@", "hasInk")
         wait(for: [expectation(for: inkPersisted, evaluatedWith: reopenedCanvas)],
              timeout: 10)
+    }
+
+    /// Regression guard: one-finger drawing must keep working AFTER a pinch-zoom and a
+    /// new page. The device bug was that a residual zoom left the canvas in pan-mode so
+    /// the Pencil "only scrolled". The fix makes one finger ALWAYS draw (the scroll pan
+    /// needs two fingers), so this sequence — zoom, add page, draw — must still ink.
+    /// (Synthetic pinch fidelity is imperfect, so this also guards the simpler
+    /// add-page-then-draw path; the zoom interaction itself is verified on-device.)
+    func testDrawAfterAddPageWhileZoomed() {
+        let app = XCUIApplication()
+        app.launch()
+        app.buttons["addMenu"].tap()
+        app.buttons.matching(NSPredicate(format: "label == 'New Notebook'")).firstMatch.tap()
+        let titleField = app.textFields["notebookTitleField"]
+        _ = titleField.waitForExistence(timeout: 5)
+        titleField.tap(); titleField.typeText("Add Draw")
+        app.buttons["createNotebookButton"].tap()
+        let cell = app.buttons["Notebook Add Draw"].firstMatch
+        _ = cell.waitForExistence(timeout: 5); cell.tap()
+        let canvas = app.otherElements["pageCanvas"].firstMatch
+        _ = canvas.waitForExistence(timeout: 10)
+
+        // Pinch-zoom, then add a page (the device sequence that stuck the old build).
+        canvas.pinch(withScale: 2.5, velocity: 1.0)
+        Thread.sleep(forTimeInterval: 0.8)
+        app.buttons["addPageButton"].tap()
+        Thread.sleep(forTimeInterval: 1.5)   // let the reload/scroll settle
+
+        // Draw on the visible page with one finger (app-window coords so element
+        // resolution can't pick the wrong canvas). A multi-segment drag => a real
+        // stroke (.anyInput); with the two-finger scroll model it must ink, not pan.
+        func drawApp(_ pts: [CGVector]) {
+            for i in 0..<(pts.count - 1) {
+                app.coordinate(withNormalizedOffset: pts[i])
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: pts[i + 1]))
+            }
+        }
+        drawApp([.init(dx: 0.35, dy: 0.45), .init(dx: 0.50, dy: 0.55),
+                 .init(dx: 0.62, dy: 0.47), .init(dx: 0.72, dy: 0.57)])
+
+        let inked = app.otherElements.matching(identifier: "pageCanvas")
+            .matching(NSPredicate(format: "value == 'hasInk'")).firstMatch
+        XCTAssertTrue(inked.waitForExistence(timeout: 3),
+                      "One-finger drawing must still ink after zoom + add-page (never stuck scrolling).")
+    }
+
+    /// Global zoom (P2-08): launched zoomed out (0.4× via the `-uiTestZoomOut` hook,
+    /// since synthetic pinches don't drive the recognizer), drawing must still register
+    /// through the display transform on a tiled, zoomed-out page.
+    func testGlobalZoomDrawsWhenZoomedOut() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTestZoomOut"]
+        app.launch()
+        app.buttons["addMenu"].tap()
+        app.buttons.matching(NSPredicate(format: "label == 'New Notebook'")).firstMatch.tap()
+        let tf = app.textFields["notebookTitleField"]
+        _ = tf.waitForExistence(timeout: 5)
+        tf.tap(); tf.typeText("Zoom Tiles")
+        app.buttons["createNotebookButton"].tap()
+        let cell = app.buttons["Notebook Zoom Tiles"].firstMatch
+        _ = cell.waitForExistence(timeout: 5); cell.tap()
+        _ = app.otherElements["pageCanvas"].firstMatch.waitForExistence(timeout: 10)
+        app.buttons["addPageButton"].tap(); Thread.sleep(forTimeInterval: 0.7)
+        app.buttons["addPageButton"].tap(); Thread.sleep(forTimeInterval: 0.7)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.58, dy: 0.55)))
+        let inked = app.otherElements.matching(identifier: "pageCanvas")
+            .matching(NSPredicate(format: "value == 'hasInk'")).firstMatch
+        XCTAssertTrue(inked.waitForExistence(timeout: 3), "drawing must work when zoomed out")
+    }
+
+    /// The right-edge scroll handle must actually scroll the notebook: after adding pages
+    /// (which leaves us at the last page), dragging the strip to the top must bring the
+    /// page indicator back to page 1.
+    func testScrollHandleScrollsToTop() {
+        let app = XCUIApplication()
+        app.launch()
+        app.buttons["addMenu"].tap()
+        app.buttons.matching(NSPredicate(format: "label == 'New Notebook'")).firstMatch.tap()
+        let tf = app.textFields["notebookTitleField"]
+        _ = tf.waitForExistence(timeout: 5)
+        tf.tap(); tf.typeText("Scroll Test")
+        app.buttons["createNotebookButton"].tap()
+        let cell = app.buttons["Notebook Scroll Test"].firstMatch
+        _ = cell.waitForExistence(timeout: 5); cell.tap()
+        _ = app.otherElements["pageCanvas"].firstMatch.waitForExistence(timeout: 10)
+        app.buttons["addPageButton"].tap(); Thread.sleep(forTimeInterval: 0.7)
+        app.buttons["addPageButton"].tap(); Thread.sleep(forTimeInterval: 0.7)
+
+        let indicator = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Page '")).firstMatch
+        // Drag the right-edge strip (rightmost ~30pt) fully UP to scroll to the top.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.90))
+            .press(forDuration: 0.1,
+                   thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.05)))
+        let backAtTop = expectation(for: NSPredicate(format: "label == %@", "Page 1 of 3"),
+                                    evaluatedWith: indicator)
+        wait(for: [backAtTop], timeout: 5)
     }
 
     func testLaunchPerformance() {

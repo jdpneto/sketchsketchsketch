@@ -23,8 +23,12 @@ final class NotebookViewController: UIViewController {
 
     /// Hold-to-snap shape assistance shared across every live page (P2-10).
     private let shapeSnap = ShapeSnapController()
-    /// The live page whose just-paused stroke is armed to snap when it lifts (P2-10).
+    /// The live page whose in-progress stroke is armed to snap (a hold was detected).
     private weak var snapArmedPage: PageCanvasView?
+    /// A page whose held stroke is waiting to snap once it COMMITS (P2-10). Snapping is
+    /// driven by the commit (`drawingDidChange`), not the lift, so it never races
+    /// PencilKit's stroke commit.
+    private weak var pendingSnapPage: PageCanvasView?
     /// Light haptic confirming a hold has armed a shape snap.
     private let snapFeedback = UIImpactFeedbackGenerator(style: .light)
 
@@ -33,8 +37,9 @@ final class NotebookViewController: UIViewController {
 
     private let previewCache = PagePreviewCache()
 
-    /// Pool of reusable live page views. Only visible pages hold one; the pool
-    /// grows on demand and shrinks implicitly when views are recycled.
+    /// Pool of reusable live page views. Grows to the peak number of concurrently-visible
+    /// pages; entries are reused (not trimmed), and `ensureVisibleCellsLive` reclaims
+    /// orphaned views so the binding set (`liveByPage`) can't leak.
     private var livePool: [PageCanvasView] = []
     /// pageID -> the live view currently rendering it (subset of `livePool`).
     private var liveByPage: [UUID: PageCanvasView] = [:]
@@ -46,7 +51,7 @@ final class NotebookViewController: UIViewController {
     private var cancellables: Set<AnyCancellable> = []
 
     /// Horizontal inset so the page sits centered with margins like the placeholder.
-    private let pageMargin: CGFloat = 24
+    private let pageMargin: CGFloat = 56
 
     /// "Page n of N" pill, bottom-trailing.
     private let pageIndicatorLabel: UILabel = {
@@ -62,6 +67,10 @@ final class NotebookViewController: UIViewController {
         label.isAccessibilityElement = true
         return label
     }()
+
+    /// One-finger scroll strip on the right edge (the main canvas scrolls with two
+    /// fingers only). Lets the user scroll without moving the hand holding the Pencil.
+    private lazy var scrollHandle = ScrollHandleView(scrollView: collectionView)
 
     /// Horizontal thumbnail strip (collapsible) for fast navigation (P2-07).
     private lazy var navigator: UICollectionView = {
@@ -84,7 +93,10 @@ final class NotebookViewController: UIViewController {
     private var _pencilOnly = false
 
     /// Whether infinite-next-page auto-append is on (default on, spec §3).
-    var infiniteNextPageEnabled = true
+    // Disabled per user request — auto-appending a page while drawing near the bottom
+    // was jarring and, combined with the reload it triggered, churned live pages. Pages
+    // are added with the "+" button. (Deviates from BIBLE §3 default-on by request.)
+    var infiniteNextPageEnabled = false
     /// Guards against re-appending while one auto-append is already in flight.
     private var isAutoAppending = false
 
@@ -127,15 +139,46 @@ final class NotebookViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
+        // Test hook: synthetic XCUITest pinches don't reliably drive the zoom recognizer,
+        // so allow a launch argument to start zoomed out to verify the tiling/render path.
+        if ProcessInfo.processInfo.arguments.contains("-uiTestZoomOut") {
+            globalZoom = 0.4
+        }
         collectionView.dataSource = self
         collectionView.delegate = self
         collectionView.translatesAutoresizingMaskIntoConstraints = false
+        // Pinch anywhere on the notebook to change the global zoom (P2-08). It rides
+        // alongside the collection's own scroll pan (simultaneous), and since each
+        // page canvas has scrolling/zooming disabled, a two-finger gesture reaches this
+        // recognizer rather than being captured by a page.
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.delegate = self
+        collectionView.addGestureRecognizer(pinch)
+        // Scrolling the notebook requires TWO fingers. This is what makes one finger
+        // ALWAYS draw: a single touch can never be captured by the collection's pan, so
+        // it can't get latched into "single-touch scrolls pages" after a mixed gesture.
+        // And when the user starts a stroke and lands a second finger (even out in the
+        // gutter) to scroll, the two-finger pan recognizes and cancels the in-progress
+        // stroke (cancelsTouchesInView), so no stray line is left behind. (Reported bug:
+        // a half-on-page/half-in-gutter two-finger scroll drew a stray line and then
+        // single touches scrolled instead of writing.)
+        collectionView.panGestureRecognizer.minimumNumberOfTouches = 2
         view.addSubview(collectionView)
         NSLayoutConstraint.activate([
             collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             collectionView.topAnchor.constraint(equalTo: view.topAnchor),
             collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
+        // One-finger scroll strip pinned to the right edge, over the collection.
+        scrollHandle.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollHandle)
+        NSLayoutConstraint.activate([
+            scrollHandle.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollHandle.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scrollHandle.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scrollHandle.widthAnchor.constraint(equalToConstant: 30),
         ])
 
         navigator.dataSource = self
@@ -220,8 +263,23 @@ final class NotebookViewController: UIViewController {
         // Item sizes depend on the collection bounds (fit-to-viewport); recompute now
         // that the real size is known, then keep the current page centered.
         collectionView.collectionViewLayout.invalidateLayout()
+        // The page base size depends on the collection width (rotation / Split View /
+        // Slide Over change it). Refresh every LIVE page's base so its ink re-scales to
+        // the new cell size instead of staying pinned to the old size (mis-scaled/clipped
+        // until recycled).
+        refreshLivePageBaseSizes()
         DispatchQueue.main.async { [weak self] in
             self?.scrollToPage(current, animated: false)
+            self?.ensureVisibleCellsLive()
+        }
+    }
+
+    /// Re-applies the (width-dependent) base size to every live page after a bounds change.
+    private func refreshLivePageBaseSizes() {
+        for (pageID, page) in liveByPage {
+            guard let index = document.manifest.pages.firstIndex(where: { $0.id == pageID })
+            else { continue }
+            page.pageBaseSize = baseSize(forPageAt: index)
         }
     }
 
@@ -291,17 +349,59 @@ final class NotebookViewController: UIViewController {
 
     // MARK: - Page geometry
 
-    /// Layout size for the page at `index`, scaled so the page fits the collection
-    /// width minus margins, preserving the paper aspect ratio.
-    func cellSize(forItemAt index: Int) -> CGSize {
+    /// Notebook-wide zoom factor (P2-08). 1× fills the viewport width (minus padding);
+    /// below 1× the pages tile smaller and several fit on screen; above 1× they enlarge.
+    /// It scales every page CELL uniformly, so pages stay a consistent, continuous
+    /// document rather than independently-zoomed entities.
+    private(set) var globalZoom: CGFloat = 1
+    private let minZoom: CGFloat = 0.35
+    private let maxZoom: CGFloat = 3
+
+    /// The page's display size at 1× — fills the collection width minus the side
+    /// padding, preserving the paper aspect ratio. This is also the ink coordinate
+    /// space (see `PageCanvasView.pageBaseSize`).
+    func baseSize(forPageAt index: Int) -> CGSize {
         let native = document.paperSpec(forPageAt: index).renderSize
-        // Fit the whole page within the visible viewport (width AND height), so one
-        // page is roughly one screenful and pages follow each other closely rather
-        // than each portrait page being ~2 screens tall with big empty gaps.
         let availW = max(1, collectionView.bounds.width - pageMargin * 2)
-        let availH = max(1, collectionView.bounds.height - pageMargin * 2)
-        let scale = min(availW / native.width, availH / native.height)
+        let scale = availW / native.width
         return CGSize(width: native.width * scale, height: native.height * scale)
+    }
+
+    /// Layout size for the page at `index` = its 1× base size scaled by the global zoom.
+    func cellSize(forItemAt index: Int) -> CGSize {
+        let base = baseSize(forPageAt: index)
+        return CGSize(width: base.width * globalZoom, height: base.height * globalZoom)
+    }
+
+    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        guard gesture.state == .changed else { return }
+        let proposed = globalZoom * gesture.scale
+        gesture.scale = 1
+        applyGlobalZoom(proposed)
+    }
+
+    /// Sets the notebook-wide zoom: scales every page cell (re-layout) and every live
+    /// canvas (display transform) together, preserving the vertical reading position so
+    /// the page under the user stays roughly put as the document grows/shrinks.
+    func applyGlobalZoom(_ proposed: CGFloat) {
+        let clamped = min(max(proposed, minZoom), maxZoom)
+        guard abs(clamped - globalZoom) > 0.0001 else { return }
+        let oldHeight = collectionView.contentSize.height
+        let ratio = oldHeight > 0 ? collectionView.contentOffset.y / oldHeight : 0
+
+        globalZoom = clamped
+        for page in liveByPage.values { page.pageZoom = clamped }
+        collectionView.collectionViewLayout.invalidateLayout()
+        collectionView.layoutIfNeeded()
+
+        let newHeight = collectionView.contentSize.height
+        let maxOffset = max(0, newHeight - collectionView.bounds.height)
+        var offset = collectionView.contentOffset
+        offset.y = max(0, min(ratio * newHeight, maxOffset))
+        collectionView.setContentOffset(offset, animated: false)
+        updatePageIndicator()
+        scrollHandle.refresh()
+        ensureVisibleCellsLive()   // a zoom re-layout can strand cells on previews
     }
 
     // MARK: - Live view pooling
@@ -309,11 +409,19 @@ final class NotebookViewController: UIViewController {
     /// Returns a live view for `pageID`, configuring it from the document on first
     /// mount. Lazily reads the page's drawing data (P2-13) only here.
     func liveView(for pageID: UUID, at index: Int) -> PageCanvasView {
-        if let existing = liveByPage[pageID] { return existing }
+        if let existing = liveByPage[pageID] {
+            // Keep the cached view's base size current (the collection width may have
+            // changed since it was first mounted, e.g. a rotation).
+            existing.pageBaseSize = baseSize(forPageAt: index)
+            existing.pageZoom = globalZoom
+            return existing
+        }
 
         let pageCanvas = dequeueLiveView()
         let paper = document.paperSpec(forPageAt: index)
         let data = document.drawingData(for: pageID)   // lazy read + cache (Task 15)
+        pageCanvas.pageBaseSize = baseSize(forPageAt: index)
+        pageCanvas.pageZoom = globalZoom
         pageCanvas.configure(paper: paper, customImage: customImage(for: paper), drawingData: data)
         pageCanvas.apply(tool: tools.currentTool)
         pageCanvas.setDrawingPolicy(pencilOnly ? .pencilOnly : .anyInput)
@@ -323,8 +431,16 @@ final class NotebookViewController: UIViewController {
         // pencil arms one (with a light haptic); lifting applies it to that stroke.
         // Arming on a deliberate hold — not on every stroke end — is what stops the
         // assist from firing on incidental pauses.
+        // Hold-to-snap (P2-10). A new stroke disarms any pending snap; pausing the
+        // pencil arms one (with a light haptic). The snap is NOT applied on lift —
+        // `didEndUsingTool` fires BEFORE PencilKit commits the stroke (often by more
+        // than one run-loop), so reading/replacing the drawing then snapped the PREVIOUS
+        // stroke and dropped the new one. Instead we mark the page pending and apply the
+        // snap when the stroke actually COMMITS — the next `drawingDidChange` — which is
+        // the moment `canvas.drawing.strokes.last` is guaranteed to be the held stroke.
         pageCanvas.onStrokeBegan = { [weak self] in
             self?.snapArmedPage = nil
+            self?.pendingSnapPage = nil
         }
         pageCanvas.onHoldDetected = { [weak self, weak pageCanvas] in
             guard let self, let pageCanvas, self.shapeSnap.isEnabled else { return }
@@ -332,22 +448,26 @@ final class NotebookViewController: UIViewController {
             self.snapFeedback.impactOccurred()
         }
         pageCanvas.onStrokeEnded = { [weak self, weak pageCanvas] in
-            guard let self, let pageCanvas else { return }
-            if self.snapArmedPage === pageCanvas {
-                self.shapeSnap.snapLastStroke(on: pageCanvas.canvas,
-                                              undoManager: self.notebookUndoManager)
-            }
+            guard let self, let pageCanvas, self.snapArmedPage === pageCanvas else { return }
             self.snapArmedPage = nil
+            self.pendingSnapPage = pageCanvas
+            // Fallback in case the commit `drawingDidChange` already fired before this
+            // end-of-tool callback (the opposite ordering): then no further change will
+            // arrive, so snap after a short delay. In the normal ordering the commit
+            // change fires first and clears `pendingSnapPage`, so this no-ops.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self, weak pageCanvas] in
+                guard let self, let pageCanvas, self.pendingSnapPage === pageCanvas else { return }
+                self.applyPendingSnap(on: pageCanvas)
+            }
         }
-        // Page-scoped zoom coordination (P2-08): while this page is magnified,
-        // disable the outer collection's vertical scrolling so the canvas's own
-        // scroll view handles panning within the zoomed page.
-        pageCanvas.onZoomChanged = { [weak self] _ in
-            self?.recomputeOuterScrollEnabled()
-        }
-        pageCanvas.onDrawingChanged = { [weak self] newData in
-            self?.autosave.record(newData, for: pageID)
-            self?.handleDrawingChangedSideEffects(pageID: pageID, data: newData)
+        pageCanvas.onDrawingChanged = { [weak self, weak pageCanvas] newData in
+            guard let self else { return }
+            self.autosave.record(newData, for: pageID)
+            self.handleDrawingChangedSideEffects(pageID: pageID, data: newData)
+            // The held stroke just committed → snap it now (last stroke is correct here).
+            if let pageCanvas, self.pendingSnapPage === pageCanvas {
+                self.applyPendingSnap(on: pageCanvas)
+            }
         }
         liveByPage[pageID] = pageCanvas
         return pageCanvas
@@ -376,17 +496,13 @@ final class NotebookViewController: UIViewController {
             previewCache.setPreview(image, for: pageID)
         }
         view.onDrawingChanged = nil
-        view.onZoomChanged = nil
         view.onStrokeBegan = nil
         view.onHoldDetected = nil
         view.onStrokeEnded = nil
         view.setHoldToSnapEnabled(false)
         if snapArmedPage === view { snapArmedPage = nil }
-        if view.canvas.zoomScale != 1 {
-            view.canvas.setZoomScale(1, animated: false)
-        }
+        if pendingSnapPage === view { pendingSnapPage = nil }
         liveByPage[pageID] = nil
-        recomputeOuterScrollEnabled()
     }
 
     // MARK: - Edit + autosave wiring
@@ -427,7 +543,9 @@ final class NotebookViewController: UIViewController {
                   self.shouldAutoAppend(after: pageID,
                                         data: self.currentDrawingData(for: pageID))
             else { return }
-            self.insertPage(at: nil)   // append + undo registration (own undo group)
+            // Create the page but DON'T jump to it — the user is mid-stroke at the
+            // bottom; yanking them to the blank page is the reported annoyance.
+            self.insertPage(at: nil, focus: false)
         }
     }
 
@@ -471,11 +589,13 @@ final class NotebookViewController: UIViewController {
         if let cached = previewCache.preview(for: pageID) { return cached }
         let data = document.drawingData(for: pageID)
         guard !data.isEmpty, let drawing = try? PKDrawing(data: data) else { return nil }
-        // Render at the page's display rect so ink keeps its position/scale; rendering
-        // from the ink bounds and stretching to the cell distorts the drawing (Bug 2).
+        // Render at the page's BASE size (the ink coordinate space) so ink keeps its
+        // position/scale; the cell's image view scales that to the zoomed cell size.
+        // Rendering at the zoomed cell size instead would re-bake the zoom into the
+        // raster and distort the ink as the global zoom changes.
         guard let index = document.manifest.pages.firstIndex(where: { $0.id == pageID })
         else { return nil }
-        let pageRect = CGRect(origin: .zero, size: cellSize(forItemAt: index))
+        let pageRect = CGRect(origin: .zero, size: baseSize(forPageAt: index))
         guard let image = drawing.previewImage(pageRect: pageRect) else { return nil }
         previewCache.setPreview(image, for: pageID)
         return image
@@ -484,9 +604,20 @@ final class NotebookViewController: UIViewController {
     // MARK: - Visible index
 
     var visiblePageIndex: Int {
-        let mid = CGPoint(x: collectionView.bounds.midX,
-                          y: collectionView.contentOffset.y + collectionView.bounds.midY)
-        return collectionView.indexPathForItem(at: mid)?.item ?? 0
+        // The page whose vertical center is closest to the viewport center. Robust to the
+        // gaps between (tall) pages: `indexPathForItem(at:)` returns nil in a gap and the
+        // old code fell back to page 0, which made the indicator read "Page 1" mid-scroll.
+        let centerY = collectionView.contentOffset.y + collectionView.bounds.height / 2
+        let count = document.manifest.pages.count
+        var best = 0
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for indexPath in collectionView.indexPathsForVisibleItems where indexPath.item < count {
+            guard let attr = collectionView.collectionViewLayout
+                .layoutAttributesForItem(at: indexPath) else { continue }
+            let distance = abs(attr.frame.midY - centerY)
+            if distance < bestDistance { bestDistance = distance; best = indexPath.item }
+        }
+        return best
     }
 
     // MARK: - Shared helpers (used by Tasks 25–28)
@@ -607,6 +738,17 @@ extension NotebookViewController: UICollectionViewDataSource {
     }
 }
 
+// MARK: - Pinch-zoom gesture coexistence
+
+extension NotebookViewController: UIGestureRecognizerDelegate {
+    /// Let the global-zoom pinch recognize alongside the collection's scroll pan so the
+    /// user can pinch while the notebook is also scrollable.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
+    }
+}
+
 // MARK: - Delegate / flow layout
 
 extension NotebookViewController: UICollectionViewDelegateFlowLayout {
@@ -621,7 +763,7 @@ extension NotebookViewController: UICollectionViewDelegateFlowLayout {
         if collectionView === navigator {
             return UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         }
-        // Center the (height-fitted, narrower) page horizontally in the collection.
+        // Center the page horizontally in the collection (width-fit, scaled by zoom).
         let cellWidth = cellSize(forItemAt: 0).width
         let side = max(pageMargin, (collectionView.bounds.width - cellWidth) / 2)
         return UIEdgeInsets(top: 14, left: side, bottom: 14, right: side)
@@ -631,12 +773,43 @@ extension NotebookViewController: UICollectionViewDelegateFlowLayout {
                         didEndDisplaying cell: UICollectionViewCell,
                         forItemAt indexPath: IndexPath) {
         guard collectionView === self.collectionView else { return }
-        guard indexPath.item < document.manifest.pages.count else { return }
-        let pageID = document.manifest.pages[indexPath.item].id
+        guard let pageCell = cell as? PageCell else { return }
+        // CRITICAL: UIKit fires `didEndDisplaying` for cells that are STILL on screen
+        // during a layout invalidation (e.g. a pinch-zoom re-layout). Demoting such a
+        // cell to a static preview strands its page non-interactive (the reported
+        // "page N won't take ink" after zooming). Only demote a cell that has genuinely
+        // scrolled out of the visible set.
+        if collectionView.visibleCells.contains(cell) { return }
+        // Demote the page the cell is ACTUALLY showing (its `livePageID`), not the page
+        // at a possibly-stale `indexPath` — a recycled cell may already hold another page.
+        guard let pageID = pageCell.livePageID else { return }
         releaseLiveView(for: pageID)
-        if let pageCell = cell as? PageCell {
-            let paper = document.paperSpec(forPageAt: indexPath.item)
+        if let index = document.manifest.pages.firstIndex(where: { $0.id == pageID }) {
+            let paper = document.paperSpec(forPageAt: index)
             pageCell.showPreview(previewImage(for: pageID), paper: paper, customImage: customImage(for: paper))
+        }
+    }
+
+    /// Self-heals stranded cells: any visible page-cell that ended up showing a static
+    /// preview (no live canvas) is re-mounted live so it accepts ink. UIKit's display
+    /// callbacks can misfire during a zoom re-layout, so we reconcile on settle.
+    func ensureVisibleCellsLive() {
+        // Reclaim any live view that was detached from its cell (e.g. `prepareForReuse`
+        // ran before `didEndDisplaying`, so the release never happened): otherwise its
+        // `liveByPage` entry leaks and `dequeueLiveView` allocates a fresh canvas next
+        // mount, ratcheting memory up. A re-bound view has a superview, so this only
+        // reclaims truly-orphaned ones.
+        let orphans = liveByPage.filter { $0.value.superview == nil }.map(\.key)
+        for pageID in orphans { releaseLiveView(for: pageID) }
+
+        for cell in collectionView.visibleCells {
+            guard let pageCell = cell as? PageCell, pageCell.liveView == nil,
+                  let indexPath = collectionView.indexPath(for: cell),
+                  indexPath.item < document.manifest.pages.count else { continue }
+            let pageID = document.manifest.pages[indexPath.item].id
+            let live = liveView(for: pageID, at: indexPath.item)
+            pageCell.onFlush = { [weak self] pageID, data in self?.autosave.record(data, for: pageID) }
+            pageCell.showLive(live, pageID: pageID)
         }
     }
 
@@ -645,19 +818,6 @@ extension NotebookViewController: UICollectionViewDelegateFlowLayout {
         guard collectionView === navigator else { return }
         navigator.deselectItem(at: indexPath, animated: false)
         scrollToPage(indexPath.item)
-    }
-}
-
-// MARK: - Page-scoped zoom coordination (P2-08)
-
-extension NotebookViewController {
-    /// Outer vertical scrolling is enabled only when no live page is currently
-    /// zoomed in. While any visible page has `zoomScale > 1`, its own scroll view
-    /// handles panning within the zoomed content; freezing the collection prevents
-    /// a pinch-pan from also scrolling through pages.
-    func recomputeOuterScrollEnabled() {
-        let anyZoomed = liveByPage.values.contains { $0.canvas.zoomScale > 1.0001 }
-        collectionView.isScrollEnabled = !anyZoomed
     }
 }
 
@@ -699,13 +859,16 @@ extension NotebookViewController {
     }
 
     /// Shared insert: programmatic mutation, so register undo manually (spec §7).
-    /// `index == nil` appends; otherwise inserts before `index`.
-    private func insertPage(at index: Int?) {
+    /// `index == nil` appends; otherwise inserts before `index`. When `focus` is false
+    /// the view stays put instead of scrolling to the new page — used by the auto-append
+    /// (P2-03) so a page is created silently while the user keeps writing, rather than
+    /// yanking the canvas to a blank page mid-stroke.
+    private func insertPage(at index: Int?, focus: Bool = true) {
         let mgr = notebookUndoManager
         let newID = document.addPage(at: index, paperOverride: nil)
         let insertedIndex = document.manifest.pages.firstIndex { $0.id == newID }
             ?? (document.manifest.pages.count - 1)
-        reloadAfterPageChange(focus: insertedIndex)
+        reloadAfterPageChange(focus: focus ? insertedIndex : nil)
         mgr.registerUndo(withTarget: self) { vc in
             vc.removePage(id: newID)
         }
@@ -738,12 +901,12 @@ extension NotebookViewController {
             // recycled-after-delete page would stop firing
             // `canvasViewDrawingDidChange` -> `onDrawingChanged` -> autosave.
             view.onDrawingChanged = nil
-            view.onZoomChanged = nil
             view.onStrokeBegan = nil
             view.onHoldDetected = nil
             view.onStrokeEnded = nil
             view.setHoldToSnapEnabled(false)
             if snapArmedPage === view { snapArmedPage = nil }
+            if pendingSnapPage === view { pendingSnapPage = nil }
             liveByPage[pageID] = nil
         }
         previewCache.invalidate(pageID)
@@ -761,13 +924,23 @@ extension NotebookViewController {
         mgr.setActionName("Delete Page")
     }
 
-    /// Reloads both collections after a page count change and re-centers.
-    private func reloadAfterPageChange(focus index: Int) {
+    /// Reloads both collections after a page count change. When `index` is non-nil the
+    /// focused page is scrolled to (re-centered); when nil the current scroll position
+    /// is preserved (auto-append must not move the page under the user's pen).
+    private func reloadAfterPageChange(focus index: Int?) {
+        let savedOffset = collectionView.contentOffset
         collectionView.reloadData()
         navigator.reloadData()
         collectionView.layoutIfNeeded()
-        scrollToPage(max(0, min(index, document.manifest.pages.count - 1)), animated: false)
+        if let index {
+            scrollToPage(max(0, min(index, document.manifest.pages.count - 1)), animated: false)
+        } else {
+            // Appending happens at the end (above pages are unaffected), so restoring
+            // the prior offset keeps the user exactly where they were drawing.
+            collectionView.setContentOffset(savedOffset, animated: false)
+        }
         updatePageIndicator()
+        scrollHandle.refresh()
     }
 }
 
@@ -780,6 +953,8 @@ extension NotebookViewController {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView === collectionView else { return }
         updatePageIndicator()
+        scrollHandle.refresh()
+        ensureVisibleCellsLive()   // cheap no-op unless a cell was stranded on a preview
         // Keep the navigator highlight in sync while scrolling, but cheaply: only
         // when the integer visible page actually changes and the strip is on screen.
         let page = visiblePageIndex
@@ -789,6 +964,16 @@ extension NotebookViewController {
                 navigator.reloadItems(at: navigator.indexPathsForVisibleItems)
             }
         }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        guard scrollView === collectionView else { return }
+        ensureVisibleCellsLive()
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard scrollView === collectionView, !decelerate else { return }
+        ensureVisibleCellsLive()
     }
 }
 
@@ -859,11 +1044,23 @@ extension NotebookViewController {
     /// runs when the assist is off, and clears any armed snap.
     func setShapeSnapEnabled(_ enabled: Bool) {
         shapeSnap.isEnabled = enabled
-        if !enabled { snapArmedPage = nil }
+        if !enabled { snapArmedPage = nil; pendingSnapPage = nil }
         for page in liveByPage.values {
             page.setHoldToSnapEnabled(enabled)
         }
         if enabled { snapFeedback.prepare() }
+    }
+
+    /// Snaps the now-committed held stroke exactly once. Clears the pending flag FIRST
+    /// (so the snap's own `drawingDidChange` cannot re-enter) and defers the actual
+    /// replacement one run-loop turn so we never mutate `canvas.drawing` from inside
+    /// PencilKit's change callback.
+    func applyPendingSnap(on page: PageCanvasView) {
+        pendingSnapPage = nil
+        DispatchQueue.main.async { [weak self, weak page] in
+            guard let self, let page else { return }
+            self.shapeSnap.snapLastStroke(on: page.canvas, undoManager: self.notebookUndoManager)
+        }
     }
 }
 
