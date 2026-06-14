@@ -32,13 +32,28 @@ final class PageCanvasView: UIView {
     /// Fires when the user pauses (holds) the pencil mid/late in a stroke (P2-10).
     /// The controller arms a shape snap that is applied when the stroke commits.
     var onHoldDetected: (() -> Void)?
-    /// Fires when the page canvas scroll view's zoom scale changes (P2-08).
-    /// The controller uses this to disable outer-collection scrolling while zoomed.
-    var onZoomChanged: ((CGFloat) -> Void)?
 
     /// Detects the "hold stroke to snap" pause (P2-10). Disabled unless shape snap
     /// is on, so an idle recognizer never costs anything on a normal page.
     private let holdRecognizer = HoldGestureRecognizer()
+
+    /// A plain container that carries the global-zoom display transform. The canvas
+    /// lives INSIDE it at a fixed frame, so the `PKCanvasView` (a scroll view) is never
+    /// itself transformed or hand-resized — transforming the scroll view directly left
+    /// it in a state where drawing was blocked until a re-layout (a zoom) kicked it.
+    private let zoomContainer = UIView()
+
+    /// The page's display size at global zoom 1× (the ink coordinate space). Ink is
+    /// stored here so it stays put across zoom; the global zoom is applied as a display
+    /// transform, not a change to the stored coordinates. Set by the controller.
+    var pageBaseSize: CGSize = .zero {
+        didSet { if pageBaseSize != oldValue { setNeedsLayout() } }
+    }
+    /// The current notebook-wide zoom factor. Set by the controller on every live page
+    /// when the user pinches; the canvas + paper are scaled by it for display.
+    var pageZoom: CGFloat = 1 {
+        didSet { if pageZoom != oldValue { setNeedsLayout() } }
+    }
 
     init(paper: PaperSpec) {
         let bg = PaperBackgroundView(paper: paper)
@@ -55,18 +70,31 @@ final class PageCanvasView: UIView {
         cv.overrideUserInterfaceStyle = .light
         cv.backgroundColor = .clear
         cv.isOpaque = false
-        // Page-scoped zoom (P2-08): the canvas zooms its OWN ink crisply (PKCanvasView
-        // is a UIScrollView), and `syncPaperToZoom()` keeps the paper background scaled
-        // + offset to match, so paper and ink move as a single page unit.
-        cv.minimumZoomScale = 1
-        cv.maximumZoomScale = 4
-        cv.bouncesZoom = true
         cv.drawingPolicy = .anyInput
         cv.delegate = self
+        // Global zoom (P2-08): zoom is a notebook-wide factor that scales every page
+        // CELL together (driven by a pinch on the collection), NOT per-page. So this
+        // canvas never scrolls or zooms itself; it is displayed at the global zoom via a
+        // scale transform applied in `layoutSubviews`.
+        cv.minimumZoomScale = 1
+        cv.maximumZoomScale = 1
+        // ONE finger/pencil must ALWAYS draw, never scroll. We DISABLE the canvas's pan
+        // recognizer but keep it a scroll view (`isScrollEnabled` stays true): that makes
+        // PencilKit's drawing gesture own single touches and makes the parent collection
+        // DEFER to it, so a Pencil drag inks. Turning `isScrollEnabled` fully off instead
+        // let the collection capture the Pencil and scroll the page — the reported bug.
+        // With the pan disabled, two-finger gestures fall through to the collection
+        // (pinch = zoom, drag = scroll between pages); one finger in the side gutter (not
+        // this canvas) scrolls the collection too.
+        cv.panGestureRecognizer.isEnabled = false
 
         clipsToBounds = true
+        // Paper is a direct subview filling the cell (drawn procedurally → re-renders
+        // crisply at any zoom). The canvas goes inside the zoom container, which carries
+        // the scale transform; the canvas itself is never transformed.
         addSubview(bg)
-        addSubview(cv)
+        zoomContainer.addSubview(cv)
+        addSubview(zoomContainer)
 
         // Hold-to-snap pause detector (P2-10). Added to the canvas so it sees the
         // drawing touches; off until shape snap is enabled.
@@ -99,24 +127,19 @@ final class PageCanvasView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        canvas.frame = bounds
-        syncPaperToZoom()
-    }
-
-    /// Keeps the paper background aligned under the ink as the canvas zooms/pans.
-    /// PKCanvasView zooms only its own ink, so we scale + offset the sibling paper to
-    /// match: a content point `p` (in 1× page coordinates) appears in the canvas at
-    /// `p * zoomScale - contentOffset`, so the paper is scaled by `zoomScale` and its
-    /// origin placed at `-contentOffset`. At 1× this is exactly `bounds`.
-    private func syncPaperToZoom() {
-        let z = canvas.zoomScale
-        let o = canvas.contentOffset
-        let s = bounds.size
-        guard s.width > 0, s.height > 0 else { return }
-        background.bounds = CGRect(origin: .zero, size: s)
-        background.transform = CGAffineTransform(scaleX: z, y: z)
-        background.center = CGPoint(x: -o.x + s.width * z / 2,
-                                    y: -o.y + s.height * z / 2)
+        // The cell (this view's bounds) is `pageBaseSize * pageZoom`. The paper fills the
+        // cell directly and re-renders crisply at any size. The canvas keeps a FIXED
+        // frame of `pageBaseSize` (the ink coordinate space) inside the zoom container;
+        // the CONTAINER carries the scale transform. So stored ink never moves when the
+        // zoom changes, one base coordinate system holds at every zoom, and the scroll
+        // view is never itself transformed (which is what blocked drawing).
+        background.frame = bounds
+        let base = pageBaseSize == .zero ? bounds.size : pageBaseSize
+        zoomContainer.transform = .identity
+        zoomContainer.bounds = CGRect(origin: .zero, size: base)
+        zoomContainer.transform = CGAffineTransform(scaleX: pageZoom, y: pageZoom)
+        zoomContainer.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        canvas.frame = CGRect(origin: .zero, size: base)
     }
 
     /// Sets the paper template, custom image, and initial ink for this page.
@@ -127,10 +150,6 @@ final class PageCanvasView: UIView {
         background.paper = paper
         background.customImage = customImage
         canvas.drawing = (try? PKDrawing(data: drawingData)) ?? PKDrawing()
-        // Reset any residual magnification from a previous page this pooled canvas
-        // rendered. A canvas left at zoomScale > 1 has contentSize > bounds, so a
-        // pencil drag scrolls instead of draws (Bug 6).
-        if canvas.zoomScale != 1 { canvas.setZoomScale(1, animated: false) }
         publishInkAccessibility()
     }
 
@@ -171,26 +190,5 @@ extension PageCanvasView: PKCanvasViewDelegate {
 
     func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
         onStrokeEnded?()
-    }
-
-    // MARK: UIScrollViewDelegate — zoom reporting (P2-08)
-    // PKCanvasViewDelegate inherits UIScrollViewDelegate; we implement scrollViewDidZoom
-    // here (while the controller remains the PKCanvasViewDelegate owner) so the controller
-    // can observe zoom changes via the onZoomChanged callback without stealing the delegate.
-
-    func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        syncPaperToZoom()
-        onZoomChanged?(scrollView.zoomScale)
-    }
-
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        // Panning a zoomed page: keep the paper aligned under the ink.
-        syncPaperToZoom()
-    }
-
-    func scrollViewDidEndZooming(_ scrollView: UIScrollView,
-                                 with view: UIView?, atScale scale: CGFloat) {
-        syncPaperToZoom()
-        onZoomChanged?(scale)
     }
 }
